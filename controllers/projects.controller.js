@@ -40,3 +40,7 @@ exports.removeTarget = async (req, res) => {
   await targetService.remove(req.params.id, req.params.targetId, req.user, req.ip);
   res.status(204).end();
 };
+
+exports.generateScripts = async (req, res) => {
+  res.json(await projectService.generateScripts(req.params.id, req.body, req.user));
+};

@@ -69,7 +69,11 @@ function csrf(req, _res, next) {
     origPath.endsWith('/auth/accept-invite') ||
     normPath.endsWith('/contact') ||
     origPath.endsWith('/contact') ||
-    strippedOrigPath.endsWith('/contact')
+    strippedOrigPath.endsWith('/contact') ||
+    normPath.endsWith('/client-notes') ||
+    origPath.endsWith('/client-notes') ||
+    normPath.endsWith('/triage') ||
+    origPath.endsWith('/triage')
   ) {
     return next();
   }

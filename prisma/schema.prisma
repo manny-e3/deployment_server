@@ -206,6 +206,8 @@ model Deployment {
   previousSha   String?         @db.VarChar(40)
   exitCode      Int?
   error         String?         @db.Text
+  aiDiagnosis   Json?
+  clientNotes   String?         @db.Text
   queuedAt      DateTime        @default(now())
   startedAt     DateTime?
   finishedAt    DateTime?

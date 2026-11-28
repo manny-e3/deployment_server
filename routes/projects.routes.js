@@ -30,6 +30,7 @@ router.get('/:id', view, byId, projects.get);
 router.patch('/:id', manage, validate({ params: idParams, body: updateProjectBody }), projects.update);
 router.delete('/:id', manage, byId, projects.remove);
 router.post('/:id/webhook-secret', manage, byId, projects.regenerateWebhookSecret);
+router.post('/:id/generate-scripts', manage, byId, projects.generateScripts);
 router.post(
   '/:id/deploy',
   authorize('deploy:create'),

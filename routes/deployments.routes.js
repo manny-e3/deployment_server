@@ -17,5 +17,9 @@ router.get('/:id', view, byId, deployments.get);
 router.get('/:id/logs', view, validate({ params: idParams, query: logsQuery }), deployments.logs);
 router.post('/:id/cancel', authorize('deploy:cancel'), byId, deployments.cancel);
 router.post('/:id/rollback', authorize('deploy:rollback'), byId, deployments.rollback);
+router.get('/:id/triage', view, byId, deployments.triage);
+router.post('/:id/triage', view, byId, deployments.triage);
+router.get('/:id/client-notes', view, byId, deployments.clientNotes);
+router.post('/:id/client-notes', view, byId, deployments.clientNotes);
 
 module.exports = router;

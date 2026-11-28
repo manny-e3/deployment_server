@@ -21,6 +21,7 @@
     "db:studio": "prisma studio",
     "postinstall": "prisma generate",
     "db:seed:scale": "node prisma/seed-scale.js",
+    "simulate:ai": "node scripts/simulate-ai.js",
     "release": "prisma migrate deploy && pm2 startOrReload ecosystem.config.js --update-env"
   },
   "prisma": {

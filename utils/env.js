@@ -56,6 +56,10 @@ const envSchema = z.object({
     .transform((v) => v === true || v === 'true'),
   MAIL_FROM: z.string().default('PortallOps <denverimousines@gmail.com>'),
 
+  // AI / Gemini Operations
+  GEMINI_API_KEY: z.string().optional(),
+  GEMINI_MODEL: z.string().default('gemini-3.1-flash-lite'),
+
   // Worker
   WORKER_CONCURRENCY: positiveInt.default(5),
   DEPLOY_TIMEOUT_MIN: positiveInt.default(30),

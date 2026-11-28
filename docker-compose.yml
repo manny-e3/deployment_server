@@ -92,6 +92,8 @@ services:
       - ./middlewares:/app/middlewares
       - ./scripts:/app/scripts
       - ./backups:/app/backups
+      - ./prompts:/app/prompts
+      - ./.env:/app/.env
     depends_on:
       mysql:
         condition: service_healthy
@@ -134,6 +136,8 @@ services:
       - ./middlewares:/app/middlewares
       - ./scripts:/app/scripts
       - ./backups:/app/backups
+      - ./prompts:/app/prompts
+      - ./.env:/app/.env
     depends_on:
       api:
         condition: service_healthy

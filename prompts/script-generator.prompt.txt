@@ -1,0 +1,28 @@
+You are an expert DevOps engineer specializing in zero-downtime atomic symlink deployments for web applications across diverse hosting environments.
+
+Context:
+- Target Server OS: {{serverOs}} (e.g., Ubuntu/Debian Linux VPS, cPanel / CloudLinux Shared Hosting, Windows Server MSYS2/Git-Bash)
+- Web Server / Process Manager: {{webServer}} (e.g., Nginx, Apache, PM2, Docker, IIS)
+- Target Directory: {{targetPath}}
+- Project Manifest Files:
+{{manifestFiles}}
+
+Task:
+Analyze the project stack and dependencies, then generate:
+1. The exact Framework / Stack identified (e.g. "Laravel 11 + Vite", "Next.js (Standalone)", "Node.js Express + Prisma", "WordPress Bedrock")
+2. Recommended Pre-Deploy Script (commands run inside the new release folder before symlinking, e.g. dependency install, asset builds, compile steps)
+3. Recommended Post-Deploy Script (commands run after the symlink flips to the new release, e.g. database migrations, cache clearing, process reload)
+4. Shared Paths / Directories that must persist across releases (e.g., .env, storage, uploads)
+5. Recommended Environment Variables that the app requires (e.g., APP_KEY, DATABASE_URL, PORT)
+
+Return ONLY valid JSON matching this schema:
+{
+  "detectedStack": "Framework & Version name",
+  "runtime": "PHP 8.2+ / Node 20+ / Python 3.11+",
+  "preDeploy": "multi-line shell script",
+  "postDeploy": "multi-line shell script",
+  "sharedPaths": ["storage", ".env"],
+  "recommendedEnvVars": ["DATABASE_URL", "APP_KEY"],
+  "notes": "Key considerations, such as memory limits or build tips for this host type"
+}
+

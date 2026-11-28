@@ -13,6 +13,7 @@ const serverModel = require('../models/server.model');
 const targetModel = require('../models/target.model');
 const prisma = require('../models/prisma');
 const emailService = require('../services/email.service');
+const geminiService = require('../services/gemini.service');
 const { buildScript, killTreeScript } = require('../utils/buildScript');
 const { decrypt } = require('../utils/crypto');
 const { env } = require('../utils/env');
@@ -189,7 +190,13 @@ async function runDeployment(deploymentId, options = {}) {
       postDeploy: target.postDeploy,
       healthCheckUrl: target.healthCheckUrl,
     });
-    const channel = await ssh.spawn(conn, 'bash -l -s', script);
+    // Write script to remote temporary file to prevent Windows OpenSSH stdin deadlocks
+    const remoteScriptPath = `/tmp/deploy_${deploymentId}.sh`;
+    await ssh.exec(conn, 'bash -s', {
+      stdin: `cat << 'PORTAL_DEPLOY_EOF' > "${remoteScriptPath}"\n${script}\nPORTAL_DEPLOY_EOF\nchmod +x "${remoteScriptPath}" 2>/dev/null || true`,
+      timeoutMs: 15_000,
+    });
+    const channel = await ssh.spawn(conn, `bash -l "${remoteScriptPath}"`);
 
     // 6
     const stop = async (reason) => {
@@ -264,9 +271,44 @@ async function runDeployment(deploymentId, options = {}) {
     // 8
     timers.forEach(clearTimeout);
     timers.forEach(clearInterval);
+    if (conn) {
+      await ssh.exec(conn, 'bash -s', { stdin: `rm -f "/tmp/deploy_${deploymentId}.sh" 2>/dev/null || true`, timeoutMs: 5000 }).catch(() => {});
+    }
     conn?.end();
     if (result.status === 'SUCCESS') log.system('Deploy finished');
     await log.close();
+
+    // AI Deployment Failure Triage powered by Gemini
+    if (result.status === 'FAILED') {
+      try {
+        const recentLogs = await prisma.deploymentLog.findMany({
+          where: { deploymentId },
+          orderBy: { seq: 'desc' },
+          take: 120,
+        });
+        recentLogs.reverse();
+
+        const diagnosis = await geminiService.triageDeploymentFailure({
+          logs: recentLogs,
+          projectName: project.name,
+          serverName: server.name,
+          serverHost: server.host,
+          targetPath: target.path,
+          branch: deployment.branch,
+          commitSha: commit.commitSha || deployment.requestedSha,
+          commitMessage: commit.commitMessage,
+          exitCode: result.exitCode,
+          error: result.error,
+        });
+
+        if (diagnosis) {
+          result.aiDiagnosis = diagnosis;
+          logger.info({ deploymentId, badge: diagnosis.badge, title: diagnosis.title }, 'AI failure triage completed');
+        }
+      } catch (triageErr) {
+        logger.warn({ err: triageErr.message, deploymentId }, 'AI deployment failure triage skipped or failed');
+      }
+    }
 
     const finishedAt = new Date();
     await deploymentModel.update(deploymentId, { ...result, ...commit, finishedAt });
@@ -327,6 +369,7 @@ async function dispatchDeploymentNotifications(deployment, result, commit, finis
       commitSha: commit.commitSha || deployment.requestedSha,
       commitMessage: commit.commitMessage,
       error: result.error,
+      aiDiagnosis: result.aiDiagnosis,
       durationSec,
       deployUrl,
     }).catch((err) => {

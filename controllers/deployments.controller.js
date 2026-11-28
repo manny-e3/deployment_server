@@ -32,3 +32,13 @@ exports.cancel = async (req, res) => {
 exports.rollback = async (req, res) => {
   res.status(202).json(await deploymentService.rollback(req.params.id, req.user, req.ip));
 };
+
+exports.triage = async (req, res) => {
+  res.json(await deploymentService.triage(req.params.id, req.user));
+};
+
+exports.clientNotes = async (req, res) => {
+  const tone = req.body?.tone || req.query?.tone || 'professional';
+  const force = req.body?.force === true || req.query?.force === 'true' || req.query?.force === '1';
+  res.json(await deploymentService.generateClientNotes(req.params.id, { tone, force }, req.user));
+};

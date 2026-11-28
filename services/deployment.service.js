@@ -6,6 +6,7 @@ const deploymentLogModel = require('../models/deploymentLog.model');
 const projectModel = require('../models/project.model');
 const targetModel = require('../models/target.model');
 const audit = require('./audit.service');
+const geminiService = require('./gemini.service');
 const { cancelKey, publishStatus } = require('../utils/events');
 const { deployQueue, enqueueDeploy } = require('../utils/queue');
 const { redis } = require('../utils/redis');
@@ -210,4 +211,64 @@ async function rollback(id, user, ip) {
   return started[0];
 }
 
-module.exports = { start, list, get, logs, cancel, rollback };
+async function triage(id, actor) {
+  const deployment = await get(id, actor);
+  const rows = await deploymentLogModel.listAfter(id, 0, 500);
+  const target = await prisma.target.findUnique({
+    where: { id: deployment.targetId },
+    include: { server: true, project: true },
+  });
+
+  const diagnosis = await geminiService.triageDeploymentFailure({
+    logs: rows,
+    projectName: target?.project?.name || 'Application',
+    serverName: target?.server?.name || 'Server',
+    serverHost: target?.server?.host || '',
+    targetPath: target?.path || '',
+    branch: deployment.branch,
+    commitSha: deployment.commitSha || deployment.requestedSha,
+    commitMessage: deployment.commitMessage,
+    exitCode: deployment.exitCode,
+    error: deployment.error,
+  });
+
+  if (diagnosis) {
+    await deploymentModel.update(id, { aiDiagnosis: diagnosis });
+  }
+
+  return { diagnosis, aiDiagnosis: diagnosis };
+}
+
+async function generateClientNotes(id, { tone = 'professional', force = false } = {}, actor) {
+  const deployment = await get(id, actor);
+
+  if (!force && tone === 'professional' && deployment.clientNotes) {
+    return { notes: deployment.clientNotes, clientNotes: deployment.clientNotes };
+  }
+
+  const target = await prisma.target.findUnique({
+    where: { id: deployment.targetId },
+    include: { project: true },
+  });
+
+  const commits = [
+    { sha: deployment.commitSha, message: deployment.commitMessage || 'Release deployment' },
+  ];
+
+  const notes = await geminiService.generateClientReleaseNotes({
+    commits,
+    projectName: target?.project?.name || 'Application',
+    branch: deployment.branch,
+    commitSha: deployment.commitSha || deployment.requestedSha,
+    previousSha: deployment.previousSha,
+    tone,
+  });
+
+  if (notes) {
+    await deploymentModel.update(id, { clientNotes: notes });
+  }
+
+  return { notes, clientNotes: notes };
+}
+
+module.exports = { start, list, get, logs, cancel, rollback, triage, generateClientNotes };

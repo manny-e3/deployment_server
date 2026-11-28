@@ -15,6 +15,8 @@ const publicFields = {
   previousSha: true,
   exitCode: true,
   error: true,
+  aiDiagnosis: true,
+  clientNotes: true,
   queuedAt: true,
   startedAt: true,
   finishedAt: true,

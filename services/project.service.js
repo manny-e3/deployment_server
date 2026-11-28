@@ -2,6 +2,7 @@ const crypto = require('node:crypto');
 const projectModel = require('../models/project.model');
 const deploymentModel = require('../models/deployment.model');
 const audit = require('./audit.service');
+const geminiService = require('./gemini.service');
 const { encrypt } = require('../utils/crypto');
 const { diffFields } = require('../utils/diff');
 const { Conflict, NotFound } = require('../utils/errors');
@@ -118,4 +119,14 @@ async function regenerateWebhookSecret(id, actor, ip) {
   return { webhookSecret };
 }
 
-module.exports = { list, get, getPlain, create, update, remove, regenerateWebhookSecret };
+async function generateScripts(id, { manifestFiles, serverOs, webServer, targetPath } = {}, actor) {
+  const project = await getPlain(id, actor);
+  return await geminiService.generateDeploymentScripts({
+    manifestFiles: manifestFiles || {},
+    serverOs: serverOs || 'Ubuntu Linux VPS',
+    webServer: webServer || 'Nginx',
+    targetPath: targetPath || '/var/www/app',
+  });
+}
+
+module.exports = { list, get, getPlain, create, update, remove, regenerateWebhookSecret, generateScripts };

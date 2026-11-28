@@ -2,6 +2,7 @@ const prisma = require('../models/prisma');
 const { deployQueue } = require('../utils/queue');
 const { redis } = require('../utils/redis');
 const { logger } = require('../utils/logger');
+const { env } = require('../utils/env');
 
 const TIMEOUT_MS = 2000;
 
@@ -43,8 +44,17 @@ async function getHealth() {
     check('queue', () => deployQueue.getJobCounts('waiting', 'active', 'delayed', 'failed')),
   ]);
 
-  const checks = { database, redis: redisCheck, queue };
-  const down = Object.keys(checks).filter((name) => checks[name].status !== 'up');
+  const checks = {
+    database,
+    redis: redisCheck,
+    queue,
+    gemini: {
+      status: env.GEMINI_API_KEY ? 'up' : 'unconfigured',
+      model: env.GEMINI_MODEL || 'gemini-1.5-flash',
+    },
+  };
+  const required = ['database', 'redis', 'queue'];
+  const down = required.filter((name) => checks[name].status !== 'up');
   const healthy = down.length === 0;
   return {
     status: healthy ? 'ok' : 'degraded',

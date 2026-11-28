@@ -707,6 +707,7 @@ async function sendDeploymentStatusEmail({
   commitSha,
   commitMessage,
   error,
+  aiDiagnosis,
   durationSec,
   deployUrl,
 }) {
@@ -905,6 +906,23 @@ async function sendDeploymentStatusEmail({
           <span class="details-value">${durationSec} seconds</span>
         </div>` : ''}
       </div>
+
+      ${aiDiagnosis ? `
+      <div style="background-color: #fffdf5; border: 1px solid #f1d6a4; border-radius: 6px; padding: 16px 20px; margin: 20px 0;">
+        <div style="font-size: 11px; font-weight: 700; color: #b87e0c; letter-spacing: 0.05em; text-transform: uppercase;">
+          🤖 AI Deployment Triage [${aiDiagnosis.badge || 'ERROR'}]
+        </div>
+        <div style="font-size: 15px; font-weight: 700; color: #1c1917; margin: 6px 0;">
+          ${aiDiagnosis.title || 'Root Cause Identified'}
+        </div>
+        <p style="font-size: 13px; color: #44403c; margin: 6px 0 12px; line-height: 1.5;">
+          ${aiDiagnosis.summary || ''}
+        </p>
+        ${aiDiagnosis.suggestedFix ? `
+        <div style="background-color: #fafaf9; border-left: 3px solid #005459; padding: 10px 14px; font-size: 12px; color: #1c1917; font-family: monospace;">
+          <strong>Suggested Fix:</strong><br>${aiDiagnosis.suggestedFix}
+        </div>` : ''}
+      </div>` : ''}
 
       ${error ? `
       <div class="error-box">
