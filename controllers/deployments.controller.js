@@ -6,6 +6,7 @@ exports.start = async (req, res) => {
     projectId: req.params.id,
     targetIds: req.body.targetIds,
     branch: req.body.branch,
+    emergencyBypass: req.body.emergencyBypass,
     trigger: 'MANUAL',
     user: req.user,
     ip: req.ip,

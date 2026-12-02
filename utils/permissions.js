@@ -17,6 +17,8 @@ const PERMISSIONS = {
   'servers:manage': ADMINS,
   'users:manage': ADMINS,
   'audit:view': ADMINS,
+  'governance:view': ALL,
+  'governance:manage': ADMINS,
 };
 
 /** True when the role may perform the action. Unknown actions are always refused. */

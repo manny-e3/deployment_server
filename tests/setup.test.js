@@ -1,3 +1,4 @@
+require('./setup');
 const assert = require('node:assert');
 const { describe, it, before, beforeEach, after } = require('node:test');
 const request = require('supertest');

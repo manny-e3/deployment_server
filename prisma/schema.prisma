@@ -52,6 +52,8 @@ model Organization {
   users     User[]
   projects  Project[]
   servers   Server[]
+  freezeWindows FreezeWindow[]
+  guardrailConfig GuardrailConfig?
 }
 
 model User {
@@ -260,4 +262,32 @@ model WebhookDelivery {
   project    Project  @relation(fields: [projectId], references: [id], onDelete: Cascade)
 
   @@index([projectId, createdAt])
+}
+
+model FreezeWindow {
+  id             String        @id @default(cuid())
+  organizationId String?
+  organization   Organization? @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+  name           String
+  reason         String        @db.Text
+  environment    String        @default("production") @db.VarChar(32)
+  startsAt       DateTime
+  endsAt         DateTime
+  enabled        Boolean       @default(true)
+  allowedRoles   Json
+  createdById    String?
+  createdAt      DateTime      @default(now())
+  updatedAt      DateTime      @updatedAt
+
+  @@index([organizationId, enabled, startsAt, endsAt])
+}
+
+model GuardrailConfig {
+  id             String        @id @default(cuid())
+  organizationId String?       @unique
+  organization   Organization? @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+  policies       Json
+  updatedById    String?
+  createdAt      DateTime      @default(now())
+  updatedAt      DateTime      @updatedAt
 }

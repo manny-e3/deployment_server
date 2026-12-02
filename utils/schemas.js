@@ -65,8 +65,13 @@ const acceptInviteBody = z.object({
 const createUserBody = z.object({ name, email, role: role.default('VIEWER') });
 
 const updateUserBody = z
-  .strictObject({ name: name.optional(), role: role.optional(), isActive: z.boolean().optional() })
-  .refine((body) => Object.keys(body).length > 0, 'send at least one of name, role, isActive');
+  .strictObject({
+    name: name.optional(),
+    role: role.optional(),
+    roleTitle: z.string().trim().max(191).nullable().optional(),
+    isActive: z.boolean().optional(),
+  })
+  .refine((body) => Object.keys(body).length > 0, 'send at least one of name, role, roleTitle, isActive');
 
 const updateProfileBody = z
   .strictObject({
@@ -252,6 +257,7 @@ const putEnvBody = z.object({
 const deployBody = z.object({
   targetIds: z.array(z.cuid()).min(1).max(100).optional(),
   branch: branch.optional(),
+  emergencyBypass: z.string().trim().min(1).max(500).optional(),
 });
 
 const listDeploymentsQuery = paginationQuery.extend({
@@ -280,8 +286,57 @@ const auditQuery = paginationQuery.extend({
   to: z.coerce.date().optional(),
 });
 
+// ---- Governance ----
+
+const freezeEnvironment = z.enum(['production', 'staging', 'qa', 'preview', 'development', 'all']);
+
+const createFreezeWindowBody = z
+  .object({
+    name,
+    reason: z.string().trim().min(1).max(1000).default('Scheduled change control policy'),
+    environment: freezeEnvironment.default('production'),
+    startsAt: z.coerce.date(),
+    endsAt: z.coerce.date(),
+    enabled: z.boolean().default(true),
+    allowedRoles: z.array(z.string().trim().min(1).max(32)).min(1).max(10).default(['ADMIN']),
+  })
+  .refine((b) => b.endsAt > b.startsAt, {
+    path: ['endsAt'],
+    message: 'endsAt must be after startsAt',
+  });
+
+const updateFreezeWindowBody = z
+  .strictObject({
+    name: name.optional(),
+    reason: z.string().trim().min(1).max(1000).optional(),
+    environment: freezeEnvironment.optional(),
+    startsAt: z.coerce.date().optional(),
+    endsAt: z.coerce.date().optional(),
+    enabled: z.boolean().optional(),
+    allowedRoles: z.array(z.string().trim().min(1).max(32)).min(1).max(10).optional(),
+  })
+  .refine((b) => Object.keys(b).length > 0, 'send at least one field to change');
+
+const guardrailPolicySchema = z.object({
+  id: z.string().trim().min(1).max(64),
+  name: z.string().trim().min(1).max(191),
+  description: z.string().trim().max(1000).default(''),
+  category: z.string().trim().min(1).max(64).default('Governance'),
+  severity: z.enum(['BLOCKING', 'WARNING']).default('BLOCKING'),
+  scope: z.enum(['all', 'production']).default('production'),
+  enabled: z.boolean().default(true),
+  requiresBypassRole: z.array(z.string().trim().min(1).max(32)).default(['ADMIN', 'SUPERADMIN']),
+});
+
+const putGuardrailsBody = z.object({
+  policies: z.array(guardrailPolicySchema).max(50),
+});
+
 module.exports = {
   auditQuery,
+  createFreezeWindowBody,
+  updateFreezeWindowBody,
+  putGuardrailsBody,
   deployBody,
   listDeploymentsQuery,
   logsQuery,

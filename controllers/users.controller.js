@@ -30,6 +30,7 @@ exports.update = async (req, res) => {
 };
 
 exports.remove = async (req, res) => {
-  await userService.deactivate(req.params.id, req.user, req.ip);
+  const permanent = req.query.permanent === 'true' || req.query.permanent === '1';
+  await userService.deactivate(req.params.id, req.user, req.ip, { permanent });
   res.status(204).end();
 };

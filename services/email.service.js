@@ -448,9 +448,36 @@ async function sendTeamInvitationEmail({
   const titleDisplay = roleTitle || (roleDisplay === 'ADMIN' ? 'Platform Admin' : roleDisplay === 'VIEWER' ? 'Telemetry Observer' : 'Platform Deployer');
 
   const subject = `You've been invited to join ${org} on PortalOps`;
+  const appBase = (env.FRONTEND_URL || env.APP_URL || 'http://localhost:5173').replace(/\/+$/, '');
+  const loginLink = `${appBase}/login`;
   const acceptLink =
     inviteUrl ||
-    `${(env.FRONTEND_URL || env.APP_URL || 'http://localhost:5173').replace(/\/+$/, '')}/accept-invite?email=${encodeURIComponent(to)}&org=${encodeURIComponent(org)}`;
+    `${appBase}/accept-invite?email=${encodeURIComponent(to)}&org=${encodeURIComponent(org)}`;
+
+  const credentialsHtml = temporaryPassword
+    ? `
+      <div class="details-card" style="background-color: #f0fdf4; border-color: #bbf7d0;">
+        <div class="details-row">
+          <span class="details-label">Login URL</span>
+          <span class="details-value"><a href="${loginLink}" style="color: #005459; text-decoration: underline;">${loginLink}</a></span>
+        </div>
+        <div class="details-row">
+          <span class="details-label">Email</span>
+          <span class="details-value" style="font-family: monospace;">${to}</span>
+        </div>
+        <div class="details-row">
+          <span class="details-label">Temporary Password</span>
+          <span class="details-value" style="font-family: monospace; background: #ffffff; padding: 2px 6px; border: 1px solid #cbd5e1; border-radius: 4px;">${temporaryPassword}</span>
+        </div>
+      </div>
+      <p style="font-size: 12px; color: #64748b; margin-top: -8px;">
+        You can either click <strong>Accept Invitation &amp; Join Team</strong> below to set your own password, or sign in directly with the temporary password above and update it in your Profile settings.
+      </p>`
+    : '';
+
+  const credentialsText = temporaryPassword
+    ? `\nDirect Login Credentials:\n- Login URL: ${loginLink}\n- Email: ${to}\n- Temporary Password: ${temporaryPassword}\n`
+    : '';
 
   const html = `
 <!DOCTYPE html>
@@ -633,6 +660,7 @@ async function sendTeamInvitationEmail({
           <span class="details-value">${inviter}</span>
         </div>
       </div>
+      ${credentialsHtml}
 
       <p>Accept this invitation to activate your access, configure your credentials, and start collaborating on deployments:</p>
 
@@ -668,7 +696,7 @@ Invitation Details:
 - Permission Role: ${roleDisplay}
 - Job Title / Team: ${titleDisplay}
 - Invited By: ${inviter}
-
+${credentialsText}
 Please accept your invitation by clicking the link below:
 ${acceptLink}
 
@@ -1413,11 +1441,87 @@ Reply to: ${email}
   }
 }
 
+async function sendNewUserCredentialsEmail({
+  to,
+  userName,
+  temporaryPassword,
+  role = 'VIEWER',
+  organizationName,
+  loginUrl,
+  createdBy,
+}) {
+  const mailTransporter = getTransporter();
+  const from = env.MAIL_FROM || 'PortallOps <denverimousines@gmail.com>';
+  const org = organizationName || 'PortalOps Workspace';
+  const appBase = (env.FRONTEND_URL || env.APP_URL || 'http://localhost:5173').replace(/\/+$/, '');
+  const loginLink = loginUrl || `${appBase}/login`;
+  const roleDisplay = (role || 'VIEWER').toUpperCase();
+
+  const subject = `Your PortalOps Account & Login Details (${org})`;
+
+  const html = `
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Your PortalOps Login Details</title>
+</head>
+<body style="margin:0;padding:0;background-color:#f4f6f5;font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,Helvetica,Arial,sans-serif;color:#101d26;">
+  <div style="max-width:580px;margin:40px auto;background-color:#ffffff;border:1px solid #e2e8e5;border-radius:8px;overflow:hidden;">
+    <div style="background-color:#0d1219;padding:24px 32px;border-bottom:2px solid #005459;">
+      <div style="color:#ffffff;font-size:16px;font-weight:700;">PortalOps Control Plane</div>
+      <div style="font-size:11px;color:#94a3b8;font-family:monospace;margin-top:4px;">Account Provisioning Notification</div>
+    </div>
+    <div style="padding:32px;">
+      <h1 style="margin-top:0;font-size:20px;color:#0f172a;">Your Account Has Been Created</h1>
+      <p style="font-size:14px;line-height:1.6;color:#475569;">Hello ${userName || 'Operator'},</p>
+      <p style="font-size:14px;line-height:1.6;color:#475569;">${createdBy || 'An administrator'} created a PortalOps account for you in <strong>${org}</strong> with role <strong>${roleDisplay}</strong>.</p>
+      <div style="background-color:#f8fafc;border:1px solid #e2e8e5;border-radius:6px;padding:16px 20px;margin:20px 0;font-size:13px;">
+        <div style="margin-bottom:8px;"><strong>Login URL:</strong> <a href="${loginLink}" style="color:#005459;">${loginLink}</a></div>
+        <div style="margin-bottom:8px;"><strong>Email:</strong> <span style="font-family:monospace;">${to}</span></div>
+        <div><strong>Temporary Password:</strong> <span style="font-family:monospace;background:#ffffff;padding:2px 6px;border:1px solid #cbd5e1;border-radius:4px;">${temporaryPassword}</span></div>
+      </div>
+      <p style="font-size:13px;color:#64748b;">Please sign in using the credentials above and change your password from your Profile settings.</p>
+      <div style="margin:24px 0;text-align:center;">
+        <a href="${loginLink}" style="display:inline-block;background-color:#005459;color:#ffffff;text-decoration:none;font-size:14px;font-weight:600;padding:12px 28px;border-radius:6px;">Sign In to PortalOps</a>
+      </div>
+    </div>
+  </div>
+</body>
+</html>`.trim();
+
+  const text = `
+Hello ${userName || 'Operator'},
+
+${createdBy || 'An administrator'} created a PortalOps account for you in ${org} (Role: ${roleDisplay}).
+
+Login Details:
+- Login URL: ${loginLink}
+- Email: ${to}
+- Temporary Password: ${temporaryPassword}
+
+Please sign in and change your password in your Profile settings.
+
+— PortalOps Control Plane
+  `.trim();
+
+  try {
+    const info = await mailTransporter.sendMail({ from, to, subject, text, html });
+    logger.info({ to, messageId: info.messageId }, 'New user credentials email sent successfully');
+    return { success: true, messageId: info.messageId };
+  } catch (err) {
+    logger.error({ err, to }, 'Failed to send new user credentials email');
+    throw err;
+  }
+}
+
 module.exports = {
   getTransporter,
   sendPasswordResetEmail,
   sendRegistrationConfirmationEmail,
   sendTeamInvitationEmail,
+  sendNewUserCredentialsEmail,
   sendDeploymentStatusEmail,
   sendColleagueJoinedEmail,
   sendContactFormEmail,

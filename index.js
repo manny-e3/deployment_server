@@ -131,9 +131,10 @@ function start() {
 
   // One process for API and worker, for hosts without background workers.
   // Resilient: worker warning should never crash-loop the HTTP API server.
+  let worker = null;
   if (env.WORKER_IN_PROCESS) {
     try {
-      const worker = require('./worker');
+      worker = require('./worker');
       worker.startWorker().catch((err) => {
         logger.warn({ err: err.message }, 'background worker unavailable or waiting for redis; API server remains online');
       });

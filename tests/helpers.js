@@ -9,6 +9,10 @@ let counter = 0;
 
 /** Empties the auth tables and test Redis (db 1), so each test file starts clean. */
 async function resetDb() {
+  const dbUrl = process.env.DATABASE_URL || '';
+  if (process.env.NODE_ENV !== 'test' || !dbUrl.includes('test')) {
+    throw new Error(`Refusing to run resetDb() against non-test database: ${dbUrl}`);
+  }
   await prisma.auditLog.deleteMany();
   await prisma.refreshToken.deleteMany();
   await prisma.target.deleteMany(); // also removes their env vars and deployments

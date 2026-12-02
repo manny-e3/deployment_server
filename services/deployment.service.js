@@ -7,7 +7,9 @@ const projectModel = require('../models/project.model');
 const targetModel = require('../models/target.model');
 const audit = require('./audit.service');
 const geminiService = require('./gemini.service');
+const governanceService = require('./governance.service');
 const { cancelKey, publishStatus } = require('../utils/events');
+const { env } = require('../utils/env');
 const { deployQueue, enqueueDeploy } = require('../utils/queue');
 const { redis } = require('../utils/redis');
 const { logger } = require('../utils/logger');
@@ -20,7 +22,7 @@ const statusOf = (d, projectId) => ({ ...d, projectId, targetId: d.targetId });
  * A target that already has a deploy queued or running is skipped, not queued twice.
  * Returns { started: [...], skipped: [{ targetId, reason }] }.
  */
-async function start({ projectId, targetIds, branch, trigger = 'MANUAL', requestedSha = null, user, ip }) {
+async function start({ projectId, targetIds, branch, trigger = 'MANUAL', requestedSha = null, emergencyBypass = null, user, ip }) {
   const project = await projectModel.findByIdWithTargets(projectId);
   if (!project) throw new NotFound('Project');
   if (user?.organizationId && project.organizationId && project.organizationId !== user.organizationId) {
@@ -37,6 +39,30 @@ async function start({ projectId, targetIds, branch, trigger = 'MANUAL', request
     });
   }
   if (chosen.length === 0) throw new BusinessRuleError('NO_TARGETS', 'This project has no targets yet');
+
+  const { bypassedFreeze, bypassedGuardrail } = await governanceService.evaluateDeploymentGovernance({
+    organizationId: project.organizationId ?? user?.organizationId ?? null,
+    targets: chosen,
+    user,
+    trigger,
+    emergencyBypass,
+  });
+
+  if (bypassedFreeze || bypassedGuardrail) {
+    await audit.record({
+      userId: user?.id,
+      action: 'deploy.governance_bypassed',
+      entity: 'project',
+      entityId: projectId,
+      details: {
+        reason: emergencyBypass,
+        freezeWindowId: bypassedFreeze?.id ?? null,
+        freezeWindowName: bypassedFreeze?.name ?? null,
+        guardrailId: bypassedGuardrail?.id ?? null,
+      },
+      ip,
+    });
+  }
 
   if (project.organizationId) {
     const activeOrQueued = await prisma.deployment.count({

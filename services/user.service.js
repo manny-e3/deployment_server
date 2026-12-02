@@ -31,26 +31,47 @@ async function get(id, actor) {
   return user;
 }
 
-/** Creates a user with a random temporary password, returned only in this response. */
+/** Creates a user with a random temporary password, emails their login details, and returns the result. */
 async function create({ name, email, role }, actor, ip) {
+  const cleanEmail = email.toLowerCase().trim();
   const temporaryPassword = crypto.randomBytes(12).toString('base64url'); // 16 characters
   const user = await userModel.create({
     name,
-    email,
+    email: cleanEmail,
     role,
     organizationId: actor?.organizationId || null,
     passwordHash: await hashPassword(temporaryPassword),
   });
+
+  const org = actor?.organizationId ? await organizationModel.findById(actor.organizationId) : null;
+  const orgName = org?.name || 'PortalOps Workspace';
+  const appUrl = (env.FRONTEND_URL || env.APP_URL || 'http://localhost:5173').replace(/\/+$/, '');
+
+  let emailSent = false;
+  try {
+    await emailService.sendNewUserCredentialsEmail({
+      to: cleanEmail,
+      userName: user.name,
+      temporaryPassword,
+      role: user.role,
+      organizationName: orgName,
+      loginUrl: `${appUrl}/login`,
+      createdBy: actor?.name || 'Team Admin',
+    });
+    emailSent = true;
+  } catch (err) {
+    logger.error({ err, email: cleanEmail }, 'Failed to dispatch new user credentials email');
+  }
 
   await audit.record({
     userId: actor.id,
     action: 'user.created',
     entity: 'user',
     entityId: user.id,
-    details: { email, role },
+    details: { email: cleanEmail, role, emailSent },
     ip,
   });
-  return { user, temporaryPassword };
+  return { user, temporaryPassword, emailSent };
 }
 
 /**
@@ -91,7 +112,7 @@ async function update(id, changes, actor, ip, action = 'user.updated') {
   return user;
 }
 
-/** Invites a new team member and dispatches an invitation email with an acceptance link. */
+/** Creates/provisions a team member immediately and emails them their login details (no invite acceptance required). */
 async function invite({ name, email, role = 'DEPLOYER', roleTitle }, actor, ip) {
   const cleanEmail = email.toLowerCase().trim();
   const existing = await userModel.findByEmailWithHash(cleanEmail);
@@ -99,16 +120,20 @@ async function invite({ name, email, role = 'DEPLOYER', roleTitle }, actor, ip) 
   const org = actor?.organizationId ? await organizationModel.findById(actor.organizationId) : null;
   const orgName = org?.name || 'PortalOps Workspace';
   const appUrl = (env.FRONTEND_URL || env.APP_URL || 'http://localhost:5173').replace(/\/+$/, '');
-  const token = randomToken();
+  const temporaryPassword = crypto.randomBytes(12).toString('base64url');
+  const passwordHash = await hashPassword(temporaryPassword);
 
   let user;
   if (existing) {
     if (existing.organizationId === actor.organizationId && existing.inviteToken) {
-      // Re-invite existing pending member
+      // Activate pending member and issue direct login credentials
       user = await userModel.update(existing.id, {
-        inviteToken: token,
-        invitedAt: new Date(),
+        inviteToken: null,
+        inviteAcceptedAt: new Date(),
+        isEmailVerified: true,
+        isActive: true,
         role: role.toUpperCase(),
+        passwordHash,
         ...(roleTitle && { roleTitle: roleTitle.trim() }),
       });
     } else if (existing.organizationId === actor.organizationId) {
@@ -117,49 +142,47 @@ async function invite({ name, email, role = 'DEPLOYER', roleTitle }, actor, ip) 
       throw new Conflict('EMAIL_EXISTS', 'An account with this email address already exists on the platform.');
     }
   } else {
-    const temporaryPassword = crypto.randomBytes(12).toString('base64url');
     user = await userModel.create({
       name: name?.trim() || cleanEmail.split('@')[0],
       email: cleanEmail,
       role: role.toUpperCase(),
       roleTitle: roleTitle?.trim() || null,
       organizationId: actor?.organizationId || null,
-      inviteToken: token,
+      inviteToken: null,
       invitedAt: new Date(),
+      inviteAcceptedAt: new Date(),
       isActive: true,
-      isEmailVerified: false,
-      passwordHash: await hashPassword(temporaryPassword),
+      isEmailVerified: true,
+      passwordHash,
     });
   }
 
-  const inviteUrl = `${appUrl}/accept-invite?token=${encodeURIComponent(token)}&email=${encodeURIComponent(cleanEmail)}&role=${encodeURIComponent(user.role)}&org=${encodeURIComponent(orgName)}&inviter=${encodeURIComponent(actor.name || 'Team Admin')}`;
-
   let emailSent = false;
   try {
-    await emailService.sendTeamInvitationEmail({
+    await emailService.sendNewUserCredentialsEmail({
       to: cleanEmail,
-      memberName: user.name,
-      inviterName: actor.name || 'Team Admin',
-      organizationName: orgName,
+      userName: user.name,
+      temporaryPassword,
       role: user.role,
-      roleTitle: user.roleTitle,
-      inviteUrl,
+      organizationName: orgName,
+      loginUrl: `${appUrl}/login`,
+      createdBy: actor.name || 'Team Admin',
     });
     emailSent = true;
   } catch (err) {
-    logger.error({ err, email: cleanEmail }, 'Failed to dispatch team invitation email');
+    logger.error({ err, email: cleanEmail }, 'Failed to dispatch user login credentials email');
   }
 
   await audit.record({
     userId: actor.id,
-    action: 'user.invited',
+    action: 'user.created',
     entity: 'user',
     entityId: user.id,
     details: { email: cleanEmail, role: user.role, roleTitle: user.roleTitle, emailSent },
     ip,
   });
 
-  return { user, inviteLink: inviteUrl, emailSent };
+  return { user, emailSent };
 }
 
 /** Resends the invitation email to a pending team member. */
@@ -174,10 +197,12 @@ async function resendInvite({ email }, actor, ip) {
   const orgName = org?.name || 'PortalOps Workspace';
   const appUrl = (env.FRONTEND_URL || env.APP_URL || 'http://localhost:5173').replace(/\/+$/, '');
   const token = randomToken();
+  const temporaryPassword = crypto.randomBytes(12).toString('base64url');
 
   const user = await userModel.update(existing.id, {
     inviteToken: token,
     invitedAt: new Date(),
+    passwordHash: await hashPassword(temporaryPassword),
   });
 
   const inviteUrl = `${appUrl}/accept-invite?token=${encodeURIComponent(token)}&email=${encodeURIComponent(cleanEmail)}&role=${encodeURIComponent(user.role)}&org=${encodeURIComponent(orgName)}&inviter=${encodeURIComponent(actor.name || 'Team Admin')}`;
@@ -192,6 +217,7 @@ async function resendInvite({ email }, actor, ip) {
       role: user.role,
       roleTitle: user.roleTitle,
       inviteUrl,
+      temporaryPassword,
     });
     emailSent = true;
   } catch (err) {
@@ -210,14 +236,25 @@ async function resendInvite({ email }, actor, ip) {
   return { success: true, inviteLink: inviteUrl, emailSent };
 }
 
-/** Deactivates an active user or revokes a pending invitation. */
-async function deactivate(id, actor, ip) {
+/** Deactivates an active user, revokes a pending invitation, or permanently deletes a user. */
+async function deactivate(id, actor, ip, { permanent = false } = {}) {
+  if (id === actor.id) {
+    throw new BusinessRuleError(
+      'CANNOT_CHANGE_OWN_ACCESS',
+      'You cannot deactivate or delete your own account',
+    );
+  }
   const user = await get(id, actor);
-  if (user.inviteToken && !user.inviteAcceptedAt) {
-    await prisma.user.delete({ where: { id } });
+  if (permanent || (user.inviteToken && !user.inviteAcceptedAt)) {
+    await prisma.$transaction(async (tx) => {
+      await tx.deployment.updateMany({ where: { triggeredById: id }, data: { triggeredById: null } });
+      await tx.auditLog.updateMany({ where: { userId: id }, data: { userId: null } });
+      await tx.user.delete({ where: { id } });
+    });
+    await authCache.invalidate(id);
     await audit.record({
       userId: actor.id,
-      action: 'user.invite_revoked',
+      action: permanent ? 'user.deleted' : 'user.invite_revoked',
       entity: 'user',
       entityId: id,
       details: { email: user.email },

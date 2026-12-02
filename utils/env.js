@@ -65,6 +65,7 @@ const envSchema = z.object({
   DEPLOY_TIMEOUT_MIN: positiveInt.default(30),
   // How many targets of one project deploy at once ("Deploy to all" rolls out in waves).
   PROJECT_DEPLOY_CONCURRENCY: positiveInt.default(3),
+  MAX_CONCURRENT_ORG_DEPLOYS: positiveInt.default(8),
   LOG_RETENTION_DAYS: positiveInt.default(90),
 });
 

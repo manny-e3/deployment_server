@@ -11,6 +11,7 @@ const deploymentRoutes = require('./deployments.routes');
 const auditLogRoutes = require('./auditLogs.routes');
 const platformRoutes = require('./platform.routes');
 const contactRoutes = require('./contact.routes');
+const governanceRoutes = require('./governance.routes');
 
 // Everything here is served under /api/v1. Webhooks are mounted separately in index.js.
 const router = Router();
@@ -30,5 +31,6 @@ router.use('/deployments', deploymentRoutes);
 router.use('/audit-logs', auditLogRoutes);
 router.use('/platform', platformRoutes);
 router.use('/contact', contactRoutes);
+router.use('/governance', governanceRoutes);
 
 module.exports = router;

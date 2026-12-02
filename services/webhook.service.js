@@ -7,7 +7,7 @@ const projectModel = require('../models/project.model');
 const webhookDeliveryModel = require('../models/webhookDelivery.model');
 const deploymentService = require('./deployment.service');
 const { decrypt } = require('../utils/crypto');
-const { AppError, BadRequest, NotFound, Unauthorized } = require('../utils/errors');
+const { AppError, BadRequest, BusinessRuleError, NotFound, Unauthorized } = require('../utils/errors');
 
 const SHA = /^[0-9a-f]{40}$/;
 const DELETED = /^0{40}$/;
@@ -111,16 +111,23 @@ async function handle({ provider, projectId, rawBody, headers, ip }) {
     .map((t) => t.id);
   if (targetIds.length === 0) return finish(200, `ignored: no target deploys ${branch}`, { branch });
 
-  const { started, skipped } = await deploymentService.start({
-    projectId,
-    targetIds,
-    branch,
-    trigger: 'WEBHOOK',
-    requestedSha: after,
-    user: null,
-    ip,
-  });
-  return finish(202, `deploying ${started.length} target(s)`, { branch, started, skipped });
+  try {
+    const { started, skipped } = await deploymentService.start({
+      projectId,
+      targetIds,
+      branch,
+      trigger: 'WEBHOOK',
+      requestedSha: after,
+      user: null,
+      ip,
+    });
+    return finish(202, `deploying ${started.length} target(s)`, { branch, started, skipped });
+  } catch (err) {
+    if (err instanceof BusinessRuleError) {
+      return finish(422, err.message, { branch, code: err.code });
+    }
+    throw err;
+  }
 }
 
 module.exports = { handle };
