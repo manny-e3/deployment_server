@@ -6,5 +6,6 @@ logs/*
 !logs/.gitkeep
 backups/
 *.sql
+!prisma/migrations/**/*.sql
 *.sql.gz
 *.sock
