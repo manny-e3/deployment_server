@@ -60,6 +60,16 @@ const envSchema = z.object({
   GEMINI_API_KEY: z.string().optional(),
   GEMINI_MODEL: z.string().default('gemini-3.1-flash-lite'),
 
+  // Google OAuth
+  GOOGLE_CLIENT_ID: z.string().optional(),
+  GOOGLE_CLIENT_SECRET: z.string().optional(),
+  GOOGLE_CALLBACK_URL: z.url().optional(),
+
+  // GitHub OAuth (Repository Integration)
+  GITHUB_CLIENT_ID: z.string().optional(),
+  GITHUB_CLIENT_SECRET: z.string().optional(),
+  GITHUB_CALLBACK_URL: z.url().optional(),
+
   // Worker
   WORKER_CONCURRENCY: positiveInt.default(5),
   DEPLOY_TIMEOUT_MIN: positiveInt.default(30),

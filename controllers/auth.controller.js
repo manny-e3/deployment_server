@@ -3,6 +3,29 @@ const emailService = require('../services/email.service');
 const userModel = require('../models/user.model');
 const { loginLimiter, registerLimiter } = require('../middlewares/rateLimit');
 const { REFRESH_COOKIE, clearSessionCookies, setSessionCookies } = require('../utils/cookies');
+const { env } = require('../utils/env');
+const { randomToken } = require('../utils/tokens');
+const { BadRequest } = require('../utils/errors');
+const { saveOAuthExchange, consumeOAuthExchange } = require('../utils/oauthExchange');
+const { saveGitHubState } = require('../utils/githubState');
+
+const OAUTH_STATE_COOKIE = 'oauth_state';
+const OAUTH_ORIGIN_COOKIE = 'oauth_origin';
+
+const getFrontendUrl = (req) => {
+  const savedOrigin = req?.cookies?.[OAUTH_ORIGIN_COOKIE];
+  if (
+    env.NODE_ENV !== 'production' &&
+    savedOrigin &&
+    /^http:\/\/localhost:\d+$/.test(savedOrigin)
+  ) {
+    return savedOrigin;
+  }
+  return (env.FRONTEND_URL || env.APP_URL || 'http://localhost:5173').replace(/\/+$/, '');
+};
+
+const getGoogleCallbackUrl = (req) =>
+  env.GOOGLE_CALLBACK_URL || `${req.protocol}://${req.get('host')}/api/v1/auth/google/callback`;
 
 exports.register = async (req, res) => {
   const { name, email, password, organizationName, role } = req.body;
@@ -213,3 +236,169 @@ exports.sendTestAlert = async (req, res) => {
 
   res.json({ message: `Test ${alertType} email dispatched to ${user.email}. Check your inbox!` });
 };
+
+exports.googleAuth = async (req, res) => {
+  const referer = req.get('referer');
+  let devOrigin = null;
+  if (env.NODE_ENV !== 'production' && referer) {
+    try {
+      const parsed = new URL(referer);
+      if (parsed.hostname === 'localhost' && parsed.port) {
+        devOrigin = `${parsed.protocol}//${parsed.host}`;
+      }
+    } catch {
+      // ignore invalid referer
+    }
+  }
+
+  const frontendUrl = devOrigin || getFrontendUrl(req);
+  if (!env.GOOGLE_CLIENT_ID || !env.GOOGLE_CLIENT_SECRET) {
+    return res.redirect(`${frontendUrl}/login?error=${encodeURIComponent('Google login is not configured.')}`);
+  }
+
+  const state = randomToken();
+  const isHttps = (env.APP_URL || '').startsWith('https://') || process.env.NODE_ENV === 'production';
+  res.cookie(OAUTH_STATE_COOKIE, state, {
+    httpOnly: true,
+    secure: isHttps,
+    sameSite: 'lax',
+    maxAge: 10 * 60 * 1000,
+    path: '/',
+  });
+  if (devOrigin) {
+    res.cookie(OAUTH_ORIGIN_COOKIE, devOrigin, {
+      httpOnly: true,
+      secure: isHttps,
+      sameSite: 'lax',
+      maxAge: 10 * 60 * 1000,
+      path: '/',
+    });
+  }
+
+  const params = new URLSearchParams({
+    client_id: env.GOOGLE_CLIENT_ID,
+    redirect_uri: getGoogleCallbackUrl(req),
+    response_type: 'code',
+    scope: 'openid email profile',
+    state,
+    prompt: 'select_account',
+  });
+
+  return res.redirect(`https://accounts.google.com/o/oauth2/v2/auth?${params.toString()}`);
+};
+
+exports.googleCallback = async (req, res) => {
+  const frontendUrl = getFrontendUrl(req);
+  const { code, state, error } = req.query;
+  const savedState = req.cookies?.[OAUTH_STATE_COOKIE];
+  res.clearCookie(OAUTH_STATE_COOKIE, { path: '/' });
+  res.clearCookie(OAUTH_ORIGIN_COOKIE, { path: '/' });
+
+  if (error || !code || !state || !savedState || state !== savedState) {
+    return res.redirect(`${frontendUrl}/login?error=${encodeURIComponent('Google sign-in was cancelled or failed.')}`);
+  }
+
+  try {
+    const tokenRes = await fetch('https://oauth2.googleapis.com/token', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+      body: new URLSearchParams({
+        code: String(code),
+        client_id: env.GOOGLE_CLIENT_ID,
+        client_secret: env.GOOGLE_CLIENT_SECRET,
+        redirect_uri: getGoogleCallbackUrl(req),
+        grant_type: 'authorization_code',
+      }),
+    });
+
+    if (!tokenRes.ok) {
+      return res.redirect(`${frontendUrl}/login?error=${encodeURIComponent('Failed to authenticate with Google.')}`);
+    }
+
+    const tokenData = await tokenRes.json();
+    const userRes = await fetch('https://www.googleapis.com/oauth2/v3/userinfo', {
+      headers: { Authorization: `Bearer ${tokenData.access_token}` },
+    });
+
+    if (!userRes.ok) {
+      return res.redirect(`${frontendUrl}/login?error=${encodeURIComponent('Failed to retrieve Google profile.')}`);
+    }
+
+    const profile = await userRes.json();
+    if (!profile?.sub || !profile?.email || !profile.email_verified) {
+      return res.redirect(`${frontendUrl}/login?error=${encodeURIComponent('A verified Google email address is required.')}`);
+    }
+
+    const { user, tokens } = await authService.loginWithGoogle({
+      googleId: profile.sub,
+      email: profile.email,
+      name: profile.name,
+      avatarUrl: profile.picture || null,
+      ip: req.ip,
+    });
+
+    const csrfToken = setSessionCookies(res, tokens);
+    const exchangeCode = randomToken();
+    await saveOAuthExchange(exchangeCode, { user, tokens, csrfToken });
+
+    return res.redirect(`${frontendUrl}/auth/callback?code=${encodeURIComponent(exchangeCode)}`);
+  } catch (err) {
+    const message = err?.message || 'Google sign-in failed.';
+    return res.redirect(`${frontendUrl}/login?error=${encodeURIComponent(message)}`);
+  }
+};
+
+exports.googleExchange = async (req, res) => {
+  const { code } = req.body || {};
+  if (!code || typeof code !== 'string') {
+    throw new BadRequest('INVALID_OAUTH_CODE', 'Missing OAuth exchange code.');
+  }
+
+  const data = await consumeOAuthExchange(code);
+  if (!data) {
+    throw new BadRequest('EXPIRED_OAUTH_CODE', 'This sign-in session has expired. Please try again.');
+  }
+
+  const csrfToken = setSessionCookies(res, data.tokens);
+  res.json({
+    ...data.user,
+    accessToken: data.tokens.accessToken,
+    refreshToken: data.tokens.refreshToken,
+    csrfToken,
+  });
+};
+
+exports.githubAuth = async (req, res) => {
+  const referer = req.get('referer');
+  let origin = (env.FRONTEND_URL || env.APP_URL || 'http://localhost:5173').replace(/\/+$/, '');
+  if (env.NODE_ENV !== 'production' && referer) {
+    try {
+      const parsed = new URL(referer);
+      if (parsed.hostname === 'localhost' && parsed.port) {
+        origin = `${parsed.protocol}//${parsed.host}`;
+      }
+    } catch {
+      // ignore invalid referer
+    }
+  }
+
+  if (!env.GITHUB_CLIENT_ID || !env.GITHUB_CLIENT_SECRET) {
+    return res.redirect(`${origin}/login?error=${encodeURIComponent('GitHub login is not configured.')}`);
+  }
+
+  const callbackUrl =
+    env.GITHUB_CALLBACK_URL || `${req.protocol}://${req.get('host')}/api/v1/github/callback`;
+  const state = randomToken();
+  await saveGitHubState(state, { mode: 'login', origin });
+
+  const params = new URLSearchParams({
+    client_id: env.GITHUB_CLIENT_ID,
+    redirect_uri: callbackUrl,
+    scope: 'repo read:user user:email',
+    state,
+  });
+
+  return res.redirect(`https://github.com/login/oauth/authorize?${params.toString()}`);
+};
+
+exports.githubExchange = exports.googleExchange;

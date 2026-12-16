@@ -76,6 +76,7 @@ services:
     command: ['sh', '-c', 'npx prisma migrate deploy && npx prisma generate && node index.js']
     ports:
       - '${PORT:-4000}:${PORT:-4000}'
+      - '4000:${PORT:-4000}'
     extra_hosts:
       - "101-PHP-01.fmdqgroup.com:10.10.15.59"
       - "101-PHP-01:10.10.15.59"

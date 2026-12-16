@@ -11,6 +11,8 @@ const EXEMPT_PATHS = new Set([
   '/auth/resend-confirmation',
   '/auth/accept-invite',
   '/auth/login',
+  '/auth/google/exchange',
+  '/auth/github/exchange',
   '/auth/refresh',
   '/auth/forgot-password',
   '/auth/reset-password',
@@ -21,6 +23,8 @@ const EXEMPT_PATHS = new Set([
   '/api/v1/auth/resend-confirmation',
   '/api/v1/auth/accept-invite',
   '/api/v1/auth/login',
+  '/api/v1/auth/google/exchange',
+  '/api/v1/auth/github/exchange',
   '/api/v1/auth/refresh',
   '/api/v1/auth/forgot-password',
   '/api/v1/auth/reset-password',
@@ -55,6 +59,8 @@ function csrf(req, _res, next) {
     normPath.endsWith('/auth/confirm-email') ||
     normPath.endsWith('/auth/resend-confirmation') ||
     normPath.endsWith('/auth/login') ||
+    normPath.endsWith('/auth/google/exchange') ||
+    normPath.endsWith('/auth/github/exchange') ||
     normPath.endsWith('/auth/refresh') ||
     normPath.endsWith('/auth/forgot-password') ||
     normPath.endsWith('/auth/reset-password') ||

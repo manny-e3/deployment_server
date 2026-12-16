@@ -60,7 +60,12 @@ model User {
   id              String         @id @default(cuid())
   name            String
   email           String         @unique
-  passwordHash    String
+  passwordHash    String?
+  googleId        String?        @unique
+  githubId        String?        @unique
+  githubUsername  String?
+  githubTokenEnc  String?        @db.Text
+  avatarUrl       String?        @db.Text
   role            Role           @default(VIEWER)
   isSuperAdmin    Boolean        @default(false)
   roleTitle       String?

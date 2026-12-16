@@ -5,6 +5,7 @@ const publicFields = {
   id: true,
   name: true,
   email: true,
+  avatarUrl: true,
   role: true,
   roleTitle: true,
   isSuperAdmin: true,
@@ -27,6 +28,7 @@ const authFields = {
   id: true,
   name: true,
   email: true,
+  avatarUrl: true,
   role: true,
   isSuperAdmin: true,
   isActive: true,
@@ -43,6 +45,7 @@ const findAuthState = (id, db = prisma) => db.user.findUnique({ where: { id }, s
 // Includes passwordHash: only for checking a password.
 const findByEmailWithHash = (email, db = prisma) => db.user.findUnique({ where: { email } });
 const findByIdWithHash = (id, db = prisma) => db.user.findUnique({ where: { id } });
+const findByGoogleId = (googleId, db = prisma) => db.user.findUnique({ where: { googleId } });
 
 const findByInviteToken = (inviteToken, db = prisma) =>
   db.user.findUnique({
@@ -85,6 +88,7 @@ module.exports = {
   findAuthState,
   findByEmailWithHash,
   findByIdWithHash,
+  findByGoogleId,
   findByInviteToken,
   findByEmailAndOrg,
   list,

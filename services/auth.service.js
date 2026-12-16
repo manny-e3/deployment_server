@@ -12,6 +12,7 @@ const { env } = require('../utils/env');
 const { logger } = require('../utils/logger');
 const { BadRequest, Unauthorized, Conflict } = require('../utils/errors');
 const { checkDisposableEmail } = require('../utils/disposableEmail');
+const { encrypt } = require('../utils/crypto');
 const {
   durationToMs,
   hashToken,
@@ -27,6 +28,7 @@ const toPublic = ({
   id,
   name,
   email,
+  avatarUrl,
   role,
   roleTitle,
   isSuperAdmin,
@@ -43,6 +45,7 @@ const toPublic = ({
   id,
   name,
   email,
+  avatarUrl: avatarUrl || null,
   role,
   roleTitle: roleTitle || null,
   isSuperAdmin: Boolean(isSuperAdmin),
@@ -158,7 +161,7 @@ async function logout({ refreshToken, ip }) {
 /** Changes the password, logs out every other session and returns a new pair for this one. */
 async function changePassword({ userId, currentPassword, newPassword, ip }) {
   const user = await userModel.findByIdWithHash(userId);
-  if (!user || !(await verifyPassword(user.passwordHash, currentPassword))) {
+  if (!user || !user.passwordHash || !(await verifyPassword(user.passwordHash, currentPassword))) {
     throw new BadRequest('INVALID_CURRENT_PASSWORD', 'Your current password is wrong');
   }
 
@@ -595,6 +598,177 @@ async function acceptInvite({ token, name, password, ip }) {
   return { user: toPublic(updated), tokens };
 }
 
+/**
+ * Authenticates or provisions a user via Google OAuth 2.0.
+ * Links googleId if an account with the same verified email already exists.
+ */
+async function loginWithGoogle({ googleId, email, name, avatarUrl, ip }) {
+  const cleanEmail = email.toLowerCase().trim();
+  const displayName = (name || cleanEmail.split('@')[0]).trim();
+  const cleanAvatarUrl = avatarUrl ? String(avatarUrl).trim() : null;
+
+  let user = await userModel.findByGoogleId(googleId);
+  let isNewUser = false;
+
+  if (!user) {
+    const existingByEmail = await userModel.findByEmailWithHash(cleanEmail);
+    if (existingByEmail) {
+      user = await userModel.update(existingByEmail.id, {
+        googleId,
+        isEmailVerified: true,
+        ...(cleanAvatarUrl ? { avatarUrl: cleanAvatarUrl } : {}),
+      });
+    } else {
+      isNewUser = true;
+      user = await prisma.$transaction(async (tx) => {
+        const org = await organizationModel.create({ name: `${displayName}'s Workspace` }, tx);
+        return userModel.create(
+          {
+            name: displayName,
+            email: cleanEmail,
+            googleId,
+            avatarUrl: cleanAvatarUrl,
+            passwordHash: null,
+            role: 'ADMIN',
+            isActive: true,
+            isEmailVerified: true,
+            organizationId: org.id,
+          },
+          tx,
+        );
+      });
+    }
+  }
+
+  if (!user.isActive) {
+    throw new Unauthorized('This account is inactive.', 'ACCOUNT_INACTIVE');
+  }
+
+  if (user.organizationId) {
+    const org = await prisma.organization.findUnique({
+      where: { id: user.organizationId },
+      select: { isActive: true },
+    });
+    if (org && org.isActive === false && !user.isSuperAdmin) {
+      throw new Unauthorized(
+        'This workspace is currently suspended by platform administration. Please contact support.',
+        'WORKSPACE_SUSPENDED',
+      );
+    }
+  }
+
+  const updated = await userModel.update(user.id, {
+    lastLoginAt: new Date(),
+    ...(cleanAvatarUrl && user.avatarUrl !== cleanAvatarUrl ? { avatarUrl: cleanAvatarUrl } : {}),
+  });
+  await authCache.invalidate(user.id);
+  const tokens = await issueSession(updated);
+
+  await audit.record({
+    userId: updated.id,
+    action: isNewUser ? 'auth.registered_google' : 'auth.login_google',
+    entity: 'user',
+    entityId: updated.id,
+    details: { email: updated.email },
+    ip,
+  });
+
+  return { user: toPublic(updated), tokens };
+}
+
+/**
+ * Authenticates or provisions a user via GitHub OAuth 2.0.
+ * Also stores the encrypted GitHub access token so repositories are immediately accessible.
+ */
+async function loginWithGitHub({
+  githubId,
+  githubUsername,
+  accessToken,
+  email,
+  name,
+  avatarUrl,
+  ip,
+}) {
+  const cleanEmail = email.toLowerCase().trim();
+  const displayName = (name || githubUsername || cleanEmail.split('@')[0]).trim();
+  const cleanAvatarUrl = avatarUrl ? String(avatarUrl).trim() : null;
+  const githubTokenEnc = accessToken ? encrypt(accessToken) : null;
+
+  let user = await prisma.user.findUnique({ where: { githubId: String(githubId) } });
+  let isNewUser = false;
+
+  if (!user) {
+    const existingByEmail = await userModel.findByEmailWithHash(cleanEmail);
+    if (existingByEmail) {
+      user = await userModel.update(existingByEmail.id, {
+        githubId: String(githubId),
+        githubUsername,
+        ...(githubTokenEnc ? { githubTokenEnc } : {}),
+        isEmailVerified: true,
+        ...(cleanAvatarUrl && !existingByEmail.avatarUrl ? { avatarUrl: cleanAvatarUrl } : {}),
+      });
+    } else {
+      isNewUser = true;
+      user = await prisma.$transaction(async (tx) => {
+        const org = await organizationModel.create({ name: `${displayName}'s Workspace` }, tx);
+        return userModel.create(
+          {
+            name: displayName,
+            email: cleanEmail,
+            githubId: String(githubId),
+            githubUsername,
+            githubTokenEnc,
+            avatarUrl: cleanAvatarUrl,
+            passwordHash: null,
+            role: 'ADMIN',
+            isActive: true,
+            isEmailVerified: true,
+            organizationId: org.id,
+          },
+          tx,
+        );
+      });
+    }
+  }
+
+  if (!user.isActive) {
+    throw new Unauthorized('This account is inactive.', 'ACCOUNT_INACTIVE');
+  }
+
+  if (user.organizationId) {
+    const org = await prisma.organization.findUnique({
+      where: { id: user.organizationId },
+      select: { isActive: true },
+    });
+    if (org && org.isActive === false && !user.isSuperAdmin) {
+      throw new Unauthorized(
+        'This workspace is currently suspended by platform administration. Please contact support.',
+        'WORKSPACE_SUSPENDED',
+      );
+    }
+  }
+
+  const updated = await userModel.update(user.id, {
+    lastLoginAt: new Date(),
+    githubUsername,
+    ...(githubTokenEnc ? { githubTokenEnc } : {}),
+    ...(cleanAvatarUrl && !user.avatarUrl ? { avatarUrl: cleanAvatarUrl } : {}),
+  });
+  await authCache.invalidate(user.id);
+  const tokens = await issueSession(updated);
+
+  await audit.record({
+    userId: updated.id,
+    action: isNewUser ? 'auth.registered_github' : 'auth.login_github',
+    entity: 'user',
+    entityId: updated.id,
+    details: { email: updated.email, githubUsername },
+    ip,
+  });
+
+  return { user: toPublic(updated), tokens };
+}
+
 module.exports = {
   hashPassword,
   endAllSessions,
@@ -603,6 +777,8 @@ module.exports = {
   resendConfirmationEmail,
   acceptInvite,
   login,
+  loginWithGoogle,
+  loginWithGitHub,
   refresh,
   logout,
   changePassword,
