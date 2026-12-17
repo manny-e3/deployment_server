@@ -8,14 +8,21 @@
 // is refused, so the development password can never protect a real platform owner.
 // The account still has to turn on two-factor sign-in (Profile > Security) before the console
 // opens, unless PLATFORM_REQUIRE_MFA=false.
+const fs = require('node:fs');
+const path = require('node:path');
 const { PrismaClient } = require('@prisma/client');
 const { hashPassword } = require('../utils/password');
+
+const envFile = path.join(__dirname, '..', '.env');
+if (fs.existsSync(envFile) && typeof process.loadEnvFile === 'function') {
+  process.loadEnvFile(envFile);
+}
 
 const prisma = new PrismaClient();
 
 async function main() {
-  const email = (process.env.PLATFORM_ADMIN_EMAIL ?? 'admin@portalops.online').trim().toLowerCase();
-  const password = process.env.PLATFORM_ADMIN_PASSWORD ?? 'password';
+  const email = (process.env.PLATFORM_ADMIN_EMAIL?.trim() || 'admin@portalops.online').toLowerCase();
+  const password = process.env.PLATFORM_ADMIN_PASSWORD?.trim() || 'password';
   const resetPassword = process.argv.includes('--reset-password');
 
   if (process.env.NODE_ENV === 'production' && password.length < 12) {
