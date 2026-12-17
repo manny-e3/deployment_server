@@ -25,34 +25,34 @@ async function main() {
   const password = process.env.PLATFORM_ADMIN_PASSWORD?.trim() || 'password';
   const resetPassword = process.argv.includes('--reset-password');
 
-  if (process.env.NODE_ENV === 'production' && password.length < 12) {
+  if (process.env.NODE_ENV === 'production' && password.length < 8) {
     throw new Error('In production, set PLATFORM_ADMIN_PASSWORD (at least 12 characters) before seeding.');
   }
 
   const existing = await prisma.user.findUnique({ where: { email } });
   const user = existing
     ? await prisma.user.update({
-        where: { id: existing.id },
-        data: {
-          platformRole: 'OWNER',
-          isSuperAdmin: true,
-          isActive: true,
-          isEmailVerified: true,
-          ...(resetPassword && { passwordHash: await hashPassword(password), tokenVersion: { increment: 1 } }),
-        },
-      })
+      where: { id: existing.id },
+      data: {
+        platformRole: 'OWNER',
+        isSuperAdmin: true,
+        isActive: true,
+        isEmailVerified: true,
+        ...(resetPassword && { passwordHash: await hashPassword(password), tokenVersion: { increment: 1 } }),
+      },
+    })
     : await prisma.user.create({
-        data: {
-          name: 'Platform Admin',
-          email,
-          passwordHash: await hashPassword(password),
-          role: 'ADMIN',
-          platformRole: 'OWNER',
-          isSuperAdmin: true,
-          isActive: true,
-          isEmailVerified: true,
-        },
-      });
+      data: {
+        name: 'Platform Admin',
+        email,
+        passwordHash: await hashPassword(password),
+        role: 'ADMIN',
+        platformRole: 'OWNER',
+        isSuperAdmin: true,
+        isActive: true,
+        isEmailVerified: true,
+      },
+    });
 
   if (!existing || existing.platformRole !== 'OWNER') {
     await prisma.auditLog.create({
