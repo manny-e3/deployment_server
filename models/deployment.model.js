@@ -31,7 +31,10 @@ const findById = (id, db = prisma) =>
 const findForRun = (id, db = prisma) =>
   db.deployment.findUnique({
     where: { id },
-    include: { target: { include: { server: true, project: true, envVars: true } } },
+    include: {
+      target: { include: { server: true, project: true, envVars: true } },
+      triggeredBy: { select: { name: true } },
+    },
   });
 
 /** QUEUED -> RUNNING. Returns false if it was no longer queued (e.g. cancelled). */

@@ -16,6 +16,7 @@ const EXEMPT_PATHS = new Set([
   '/auth/refresh',
   '/auth/forgot-password',
   '/auth/reset-password',
+  '/auth/mfa/verify',
   '/contact',
   '/api/v1/contact',
   '/api/v1/auth/register',
@@ -28,6 +29,7 @@ const EXEMPT_PATHS = new Set([
   '/api/v1/auth/refresh',
   '/api/v1/auth/forgot-password',
   '/api/v1/auth/reset-password',
+  '/api/v1/auth/mfa/verify',
 ]);
 
 const sameToken = (a, b) => {
@@ -46,6 +48,10 @@ const sameToken = (a, b) => {
  */
 function csrf(req, _res, next) {
   if (SAFE_METHODS.has(req.method)) return next();
+
+  // Personal API tokens (CI, scripts) send no cookies, so there is nothing to forge. A browser
+  // page on another site can't add an Authorization header without a CORS preflight.
+  if ((req.get('authorization') || '').startsWith('Bearer dp_live_')) return next();
 
   const normPath = (req.path || '').replace(/\/+$/, '');
   const origPath = (req.originalUrl ? req.originalUrl.split('?')[0] : '').replace(/\/+$/, '');

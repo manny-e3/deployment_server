@@ -11,6 +11,13 @@ datasource db {
 
 // In MySQL, Prisma maps String to VARCHAR(191). Long values use @db.Text or a wider VarChar.
 
+enum WorkspacePlan {
+  FREE
+  TRIAL
+  PRO
+  ENTERPRISE
+}
+
 enum Role {
   ADMIN
   DEPLOYER
@@ -36,6 +43,30 @@ enum DeployTrigger {
   ROLLBACK
 }
 
+// Platform (super admin) access, from least to most.
+enum PlatformRole {
+  READONLY // sees everything on the platform console, changes nothing
+  SUPPORT // also: force logout, password reset emails, resend verification, revoke tokens, notes
+  OWNER // also: suspend workspaces and users, platform roles, 2FA resets, backups
+}
+
+enum AuditActorType {
+  USER
+  API_TOKEN
+  SYSTEM // webhooks, the worker, scheduled jobs
+}
+
+enum ApiTokenScope {
+  DEPLOY_READ // read projects, servers and deployments
+  DEPLOY_WRITE // also start, cancel and roll back deploys
+}
+
+enum NotificationChannelKind {
+  SLACK
+  TEAMS
+  DISCORD
+}
+
 enum LogStream {
   STDOUT
   STDERR
@@ -43,50 +74,85 @@ enum LogStream {
 }
 
 model Organization {
-  id        String    @id @default(cuid())
-  name      String
-  slug      String?   @unique
-  isActive  Boolean   @default(true)
-  createdAt DateTime  @default(now())
-  updatedAt DateTime  @updatedAt
-  users     User[]
-  projects  Project[]
-  servers   Server[]
-  freezeWindows FreezeWindow[]
-  guardrailConfig GuardrailConfig?
+  id                   String                @id @default(cuid())
+  name                 String
+  slug                 String?               @unique
+  isActive             Boolean               @default(true)
+  // Plan and limits (see utils/plans.js). limits holds per-workspace overrides of the plan's limits.
+  plan                 WorkspacePlan         @default(TRIAL)
+  trialEndsAt          DateTime?
+  limits               Json?
+  suspendedAt          DateTime?
+  suspendedReason      String?               @db.VarChar(500)
+  // Workspace settings chosen by its admins (see utils/workspaceSettings.js).
+  settings             Json?
+  createdAt            DateTime              @default(now())
+  updatedAt            DateTime              @updatedAt
+  users                User[]
+  projects             Project[]
+  servers              Server[]
+  freezeWindows        FreezeWindow[]
+  guardrailConfig      GuardrailConfig?
+  apiTokens            ApiToken[]
+  notificationChannels NotificationChannel[]
+  auditLogs            AuditLog[]
+  platformNotes        PlatformNote[]
+  usageSnapshots       UsageSnapshot[]
+  supportMessages      SupportMessage[]
+  flagOverrides        FeatureFlagOverride[]
+  subscription         Subscription?
+  payments             Payment[]
+  supportSessions      SupportSession[]
 }
 
 model User {
-  id              String         @id @default(cuid())
-  name            String
-  email           String         @unique
-  passwordHash    String?
-  googleId        String?        @unique
-  githubId        String?        @unique
-  githubUsername  String?
-  githubTokenEnc  String?        @db.Text
-  avatarUrl       String?        @db.Text
-  role            Role           @default(VIEWER)
-  isSuperAdmin    Boolean        @default(false)
-  roleTitle       String?
-  isActive        Boolean        @default(true)
-  isEmailVerified Boolean        @default(true)
-  notifyDeployFailures Boolean   @default(true)
-  notifyDeploySuccess  Boolean   @default(true)
-  notifyTeamChanges    Boolean   @default(true)
-  tokenVersion    Int            @default(0) // bump to log a user out everywhere
-  organizationId  String?
-  organization    Organization?  @relation(fields: [organizationId], references: [id], onDelete: SetNull)
-  inviteToken     String?        @unique
-  invitedAt       DateTime?
-  inviteAcceptedAt DateTime?
-  lastLoginAt     DateTime?
-  createdAt       DateTime       @default(now())
-  deployments     Deployment[]
-  auditLogs           AuditLog[]
-  refreshTokens       RefreshToken[]
-  passwordResetTokens PasswordResetToken[]
+  id                      String                   @id @default(cuid())
+  name                    String
+  email                   String                   @unique
+  passwordHash            String?
+  googleId                String?                  @unique
+  githubId                String?                  @unique
+  githubUsername          String?
+  githubTokenEnc          String?                  @db.Text
+  avatarUrl               String?                  @db.Text
+  role                    Role                     @default(VIEWER)
+  isSuperAdmin            Boolean                  @default(false) // kept in step with platformRole (true when set)
+  platformRole            PlatformRole?
+  // Two-factor sign-in (TOTP). Secrets are encrypted; recovery codes are SHA-256 hashes.
+  mfaEnabled              Boolean                  @default(false)
+  mfaSecretEnc            String?                  @db.Text
+  mfaPendingSecretEnc     String?                  @db.Text // during setup, until the first code is confirmed
+  mfaLastUsedStep         Int? // last accepted 30 s step, so a code can't be replayed
+  mfaRecoveryCodes        Json?
+  mfaEnabledAt            DateTime?
+  roleTitle               String?
+  isActive                Boolean                  @default(true)
+  isEmailVerified         Boolean                  @default(true)
+  notifyDeployFailures    Boolean                  @default(true)
+  notifyDeploySuccess     Boolean                  @default(true)
+  notifyTeamChanges       Boolean                  @default(true)
+  tokenVersion            Int                      @default(0) // bump to log a user out everywhere
+  organizationId          String?
+  organization            Organization?            @relation(fields: [organizationId], references: [id], onDelete: SetNull)
+  inviteToken             String?                  @unique
+  invitedAt               DateTime?
+  inviteAcceptedAt        DateTime?
+  lastLoginAt             DateTime?
+  createdAt               DateTime                 @default(now())
+  deployments             Deployment[]
+  auditLogs               AuditLog[]
+  refreshTokens           RefreshToken[]
+  passwordResetTokens     PasswordResetToken[]
   emailConfirmationTokens EmailConfirmationToken[]
+  apiTokens               ApiToken[]
+  platformNotes           PlatformNote[]
+  announcements           Announcement[]           @relation("AnnouncementAuthor")
+  announcementDismissals  AnnouncementDismissal[]
+  broadcasts              Broadcast[]              @relation("BroadcastAuthor")
+  supportMessages         SupportMessage[]         @relation("SupportSender")
+  supportAssigned         SupportMessage[]         @relation("SupportAssignee")
+  supportEvents           SupportEvent[]
+  supportSessions         SupportSession[]         @relation("SupportSessionStaff")
 
   @@index([organizationId])
 }
@@ -128,42 +194,47 @@ model EmailConfirmationToken {
 }
 
 model Server {
-  id              String        @id @default(cuid())
-  organizationId  String?
-  organization    Organization? @relation(fields: [organizationId], references: [id], onDelete: Cascade)
-  name            String        @unique
-  host            String
-  port            Int           @default(22)
-  username        String
-  authType        AuthType
-  secretEnc       String        @db.Text // encrypted private key can be several KB
-  passphraseEnc   String?       @db.Text
-  hostFingerprint String?
-  publicKey       String?       @db.Text
-  setupToken      String?       @unique
+  id               String        @id @default(cuid())
+  organizationId   String?
+  organization     Organization? @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+  name             String        @unique
+  host             String
+  port             Int           @default(22)
+  username         String
+  authType         AuthType
+  secretEnc        String        @db.Text // encrypted private key can be several KB
+  passphraseEnc    String?       @db.Text
+  hostFingerprint  String?
+  publicKey        String?       @db.Text
+  setupToken       String?       @unique
   setupCompletedAt DateTime?
-  lastCheckAt     DateTime?
-  lastCheckOk     Boolean?
-  createdAt       DateTime      @default(now())
-  updatedAt       DateTime      @updatedAt
-  targets         Target[]
+  lastCheckAt      DateTime?
+  lastCheckOk      Boolean?
+  createdAt        DateTime      @default(now())
+  updatedAt        DateTime      @updatedAt
+  targets          Target[]
 
   @@index([organizationId])
 }
 
 model Project {
-  id               String            @id @default(cuid())
-  organizationId   String?
-  organization     Organization?     @relation(fields: [organizationId], references: [id], onDelete: Cascade)
-  name             String            @unique
-  repoUrl          String            @db.VarChar(500)
-  defaultBranch    String            @default("main")
-  autoDeploy       Boolean           @default(false)
-  webhookSecretEnc String            @db.VarChar(255)
-  createdAt        DateTime          @default(now())
-  updatedAt        DateTime          @updatedAt
-  targets          Target[]
-  webhookDeliveries WebhookDelivery[]
+  id                   String            @id @default(cuid())
+  organizationId       String?
+  organization         Organization?     @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+  name                 String            @unique
+  repoUrl              String            @db.VarChar(500)
+  defaultBranch        String            @default("main")
+  autoDeploy           Boolean           @default(false)
+  webhookSecretEnc     String            @db.VarChar(255)
+  // Deploy key for private repositories: the private half encrypted, never returned by the API.
+  deployKeyEnc         String?           @db.Text
+  deployKeyPublic      String?           @db.VarChar(1000)
+  deployKeyFingerprint String?           @db.VarChar(100)
+  deployKeyAddedAt     DateTime?
+  createdAt            DateTime          @default(now())
+  updatedAt            DateTime          @updatedAt
+  targets              Target[]
+  webhookDeliveries    WebhookDelivery[]
 
   @@index([organizationId])
 }
@@ -240,18 +311,25 @@ model DeploymentLog {
 }
 
 model AuditLog {
-  id        BigInt   @id @default(autoincrement())
-  userId    String?
-  action    String   @db.VarChar(64) // "deploy.started", "server.created"
-  entity    String   @db.VarChar(64)
-  entityId  String?
-  details   Json?
-  ip        String?  @db.VarChar(45)
-  createdAt DateTime @default(now())
-  user      User?    @relation(fields: [userId], references: [id])
+  id               BigInt         @id @default(autoincrement())
+  userId           String?
+  // The workspace the entry belongs to: the actor's, or for platform actions the workspace acted on.
+  organizationId   String?
+  organization     Organization?  @relation(fields: [organizationId], references: [id], onDelete: SetNull)
+  actorType        AuditActorType @default(USER)
+  isPlatformAction Boolean        @default(false)
+  action           String         @db.VarChar(64) // "deploy.started", "server.created"
+  entity           String         @db.VarChar(64)
+  entityId         String?
+  details          Json?
+  ip               String?        @db.VarChar(45)
+  createdAt        DateTime       @default(now())
+  user             User?          @relation(fields: [userId], references: [id])
 
   @@index([createdAt])
   @@index([userId])
+  @@index([organizationId, createdAt])
+  @@index([action, createdAt])
 }
 
 model WebhookDelivery {
@@ -295,4 +373,310 @@ model GuardrailConfig {
   updatedById    String?
   createdAt      DateTime      @default(now())
   updatedAt      DateTime      @updatedAt
+}
+
+// Personal access tokens for CI and scripts. Only a SHA-256 hash of the token is stored; the
+// token itself is shown once, when it is created. A token acts as its creator, limited by scope.
+model ApiToken {
+  id             String        @id @default(cuid())
+  organizationId String?
+  organization   Organization? @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+  createdById    String
+  createdBy      User          @relation(fields: [createdById], references: [id], onDelete: Cascade)
+  name           String        @db.VarChar(100)
+  prefix         String        @db.VarChar(24) // first characters, to recognise the token
+  tokenHash      String        @unique @db.Char(64)
+  scope          ApiTokenScope
+  expiresAt      DateTime?
+  lastUsedAt     DateTime?
+  lastUsedIp     String?       @db.VarChar(64)
+  revokedAt      DateTime?
+  createdAt      DateTime      @default(now())
+
+  @@index([organizationId, revokedAt])
+}
+
+// Chat webhooks that receive deploy alerts. One per kind per workspace; the URL is encrypted.
+model NotificationChannel {
+  id                 String                  @id @default(cuid())
+  organizationId     String?
+  organization       Organization?           @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+  kind               NotificationChannelKind
+  webhookUrlEnc      String                  @db.Text
+  enabled            Boolean                 @default(true)
+  onStart            Boolean                 @default(false)
+  onSuccess          Boolean                 @default(true)
+  onFailure          Boolean                 @default(true)
+  lastDeliveryAt     DateTime?
+  lastDeliveryStatus String?                 @db.VarChar(191) // "ok" or what went wrong
+  updatedById        String?
+  createdAt          DateTime                @default(now())
+  updatedAt          DateTime                @updatedAt
+
+  @@unique([organizationId, kind])
+}
+
+// Internal notes platform staff keep about a workspace. Never shown to the workspace.
+model PlatformNote {
+  id             String       @id @default(cuid())
+  organizationId String
+  organization   Organization @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+  authorId       String?
+  author         User?        @relation(fields: [authorId], references: [id], onDelete: SetNull)
+  body           String       @db.Text
+  createdAt      DateTime     @default(now())
+
+  @@index([organizationId, createdAt])
+}
+
+// One row per workspace per day: counts for trends and billing (written by the worker).
+model UsageSnapshot {
+  id             String       @id @default(cuid())
+  organizationId String
+  organization   Organization @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+  day            DateTime     @db.Date
+  members        Int
+  projects       Int
+  servers        Int
+  deploys        Int // deploys queued that day
+  deploysFailed  Int
+  createdAt      DateTime     @default(now())
+
+  @@unique([organizationId, day])
+}
+
+// ---- Talking to workspaces (platform phase 3)
+
+enum AnnouncementSeverity {
+  INFO
+  WARNING
+  CRITICAL
+}
+
+// Who an announcement or broadcast is for: everyone, chosen workspaces, or workspaces on chosen plans.
+enum AudienceType {
+  ALL
+  WORKSPACES
+  PLANS
+}
+
+// A banner shown in the app to the audience between startsAt and endsAt.
+model Announcement {
+  id           String                  @id @default(cuid())
+  title        String                  @db.VarChar(200)
+  body         String                  @db.Text
+  severity     AnnouncementSeverity    @default(INFO)
+  audienceType AudienceType            @default(ALL)
+  audience     Json? // workspace ids or plan names, by audienceType
+  startsAt     DateTime                @default(now())
+  endsAt       DateTime?
+  dismissible  Boolean                 @default(true)
+  archivedAt   DateTime?
+  createdById  String?
+  createdBy    User?                   @relation("AnnouncementAuthor", fields: [createdById], references: [id], onDelete: SetNull)
+  createdAt    DateTime                @default(now())
+  updatedAt    DateTime                @updatedAt
+  dismissals   AnnouncementDismissal[]
+
+  @@index([archivedAt, startsAt])
+}
+
+model AnnouncementDismissal {
+  announcementId String
+  announcement   Announcement @relation(fields: [announcementId], references: [id], onDelete: Cascade)
+  userId         String
+  user           User         @relation(fields: [userId], references: [id], onDelete: Cascade)
+  createdAt      DateTime     @default(now())
+
+  @@id([announcementId, userId])
+}
+
+enum BroadcastStatus {
+  QUEUED
+  SENDING
+  SENT
+  FAILED
+}
+
+// An email to the admins of the audience's workspaces, sent by the worker.
+model Broadcast {
+  id           String          @id @default(cuid())
+  subject      String          @db.VarChar(200)
+  body         String          @db.Text
+  audienceType AudienceType    @default(ALL)
+  audience     Json?
+  status       BroadcastStatus @default(QUEUED)
+  recipients   Int             @default(0)
+  sent         Int             @default(0)
+  failed       Int             @default(0)
+  error        String?         @db.Text
+  createdById  String?
+  createdBy    User?           @relation("BroadcastAuthor", fields: [createdById], references: [id], onDelete: SetNull)
+  createdAt    DateTime        @default(now())
+  finishedAt   DateTime?
+}
+
+enum SupportStatus {
+  OPEN
+  IN_PROGRESS
+  CLOSED
+}
+
+// A contact-form message, kept so platform staff can work through it.
+model SupportMessage {
+  id             String         @id @default(cuid())
+  name           String         @db.VarChar(191)
+  email          String         @db.VarChar(191)
+  category       String         @db.VarChar(64)
+  subject        String         @db.VarChar(200)
+  message        String         @db.Text
+  status         SupportStatus  @default(OPEN)
+  userId         String? // the account with this email, if there is one
+  user           User?          @relation("SupportSender", fields: [userId], references: [id], onDelete: SetNull)
+  organizationId String?
+  organization   Organization?  @relation(fields: [organizationId], references: [id], onDelete: SetNull)
+  assignedToId   String?
+  assignedTo     User?          @relation("SupportAssignee", fields: [assignedToId], references: [id], onDelete: SetNull)
+  ip             String?        @db.VarChar(45)
+  createdAt      DateTime       @default(now())
+  updatedAt      DateTime       @updatedAt
+  events         SupportEvent[]
+
+  @@index([status, createdAt])
+  @@index([email])
+}
+
+enum SupportEventKind {
+  NOTE
+  REPLY
+  STATUS
+  ASSIGN
+}
+
+model SupportEvent {
+  id        String           @id @default(cuid())
+  messageId String
+  message   SupportMessage   @relation(fields: [messageId], references: [id], onDelete: Cascade)
+  kind      SupportEventKind
+  body      String?          @db.Text
+  authorId  String?
+  author    User?            @relation(fields: [authorId], references: [id], onDelete: SetNull)
+  createdAt DateTime         @default(now())
+
+  @@index([messageId, createdAt])
+}
+
+// Feature switches. Keys come from utils/featureFlags.js; a row stores the platform-wide value
+// once an owner changes it, and overrides set it per workspace.
+model FeatureFlag {
+  key         String                @id @db.VarChar(64)
+  enabled     Boolean
+  updatedById String?
+  updatedAt   DateTime              @updatedAt
+  overrides   FeatureFlagOverride[]
+}
+
+model FeatureFlagOverride {
+  flagKey        String       @db.VarChar(64)
+  flag           FeatureFlag  @relation(fields: [flagKey], references: [key], onDelete: Cascade)
+  organizationId String
+  organization   Organization @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+  enabled        Boolean
+  updatedAt      DateTime     @updatedAt
+
+  @@id([flagKey, organizationId])
+}
+
+// Platform settings (registration mode, blocked email domains, rate limits). Keys and defaults
+// come from services/platformSettings.service.js.
+model PlatformSetting {
+  key         String   @id @db.VarChar(64)
+  value       Json
+  updatedById String?
+  updatedAt   DateTime @updatedAt
+}
+
+// ---- Billing and support access (platform phase 4)
+
+enum SubscriptionStatus {
+  ACTIVE
+  NON_RENEWING // cancelled, paid until currentPeriodEnd
+  PAST_DUE // a renewal charge failed
+  CANCELLED
+}
+
+// A workspace's paid subscription with the payment provider (Paystack). One per workspace.
+// emailToken is the provider's token for cancelling; it never leaves the API.
+model Subscription {
+  id               String             @id @default(cuid())
+  organizationId   String             @unique
+  organization     Organization       @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+  provider         String             @default("paystack") @db.VarChar(32)
+  plan             WorkspacePlan
+  status           SubscriptionStatus @default(ACTIVE)
+  amount           Int // minor units (kobo, cents)
+  currency         String             @db.VarChar(3)
+  interval         String             @db.VarChar(16)
+  customerCode     String?            @db.VarChar(64)
+  customerEmail    String?            @db.VarChar(191)
+  subscriptionCode String?            @unique @db.VarChar(64)
+  emailToken       String?            @db.VarChar(64)
+  currentPeriodEnd DateTime?
+  cancelledAt      DateTime?
+  createdAt        DateTime           @default(now())
+  updatedAt        DateTime           @updatedAt
+
+  @@index([status])
+  @@index([customerCode])
+}
+
+enum PaymentStatus {
+  SUCCESS
+  FAILED
+}
+
+model Payment {
+  id             String         @id @default(cuid())
+  organizationId String
+  organization   Organization   @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+  provider       String         @default("paystack") @db.VarChar(32)
+  reference      String         @unique @db.VarChar(100)
+  amount         Int // minor units
+  currency       String         @db.VarChar(3)
+  status         PaymentStatus
+  plan           WorkspacePlan?
+  channel        String?        @db.VarChar(32)
+  paidAt         DateTime?
+  createdAt      DateTime       @default(now())
+
+  @@index([organizationId, createdAt])
+  @@index([paidAt])
+}
+
+// Provider webhook deliveries already handled, so a redelivery is not applied twice.
+model BillingEvent {
+  id             String   @id @default(cuid())
+  provider       String   @db.VarChar(32)
+  eventKey       String   @unique @db.VarChar(191)
+  type           String   @db.VarChar(64)
+  organizationId String?
+  error          String?  @db.Text
+  receivedAt     DateTime @default(now())
+}
+
+// Read-only "view as workspace" for platform support staff. Only a hash of the token is kept.
+model SupportSession {
+  id             String       @id @default(cuid())
+  staffId        String
+  staff          User         @relation("SupportSessionStaff", fields: [staffId], references: [id], onDelete: Cascade)
+  organizationId String
+  organization   Organization @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+  reason         String       @db.VarChar(500)
+  tokenHash      String       @unique @db.VarChar(64)
+  startedAt      DateTime     @default(now())
+  expiresAt      DateTime
+  endedAt        DateTime?
+
+  @@index([organizationId, startedAt])
+  @@index([staffId, startedAt])
 }

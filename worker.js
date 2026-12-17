@@ -18,12 +18,14 @@ const {
 const { createRedisConnection, redis } = require('./utils/redis');
 const slots = require('./utils/slots');
 const { recoverStuckDeploys } = require('./services/recovery.service');
-const { purgeOldLogs } = require('./services/retention.service');
+const maintenanceService = require('./services/maintenance.service');
+const heartbeat = require('./utils/workerHeartbeat');
 const { runDeployment } = require('./jobs/deploy.job');
 
 const logger = baseLogger.child({ process: 'worker' });
 const workers = [];
 const connections = [];
+let stopHeartbeat = null;
 
 async function startWorker() {
   await prisma.$queryRaw`SELECT 1`;
@@ -47,13 +49,12 @@ async function startWorker() {
   const maintenanceConnection = createRedisConnection('worker-maintenance');
   const maintenance = new Worker(
     MAINTENANCE_QUEUE,
-    async (job) => {
-      if (job.name === 'log-retention') return { deleted: await purgeOldLogs(env.LOG_RETENTION_DAYS) };
-      return null;
-    },
+    (job) => maintenanceService.run(job),
     { connection: maintenanceConnection, concurrency: 1 },
   );
-  await scheduleMaintenance();
+  maintenance.on('failed', (job, err) => logger.error({ err, job: job?.name }, 'maintenance job failed'));
+  await scheduleMaintenance(env.BACKUP_SCHEDULE);
+  stopHeartbeat = heartbeat.start({ concurrency: env.WORKER_CONCURRENCY, inProcess: require.main !== module });
 
   workers.push(deploys, maintenance);
   connections.push(deployConnection, maintenanceConnection);
@@ -62,6 +63,7 @@ async function startWorker() {
 
 /** Stops taking jobs. Running deploys are not waited for; the next start marks them WORKER_RESTARTED. */
 async function stopWorker() {
+  await stopHeartbeat?.();
   await Promise.allSettled(workers.map((w) => w.close(true)));
   await Promise.allSettled(connections.map((c) => c.quit()));
 }

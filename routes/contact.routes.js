@@ -1,50 +1,31 @@
 const { Router } = require('express');
-const { sendContactFormEmail } = require('../services/email.service');
-const { logger } = require('../utils/logger');
+const { z } = require('zod');
+const { email } = require('../utils/schemas');
+const validate = require('../middlewares/validate');
+const { rateLimit } = require('../middlewares/rateLimit');
+const supportService = require('../services/support.service');
 
 const router = Router();
 
-router.post('/', async (req, res) => {
-  try {
-    const { name, email, category, subject, message } = req.body || {};
+const contactBody = z.object({
+  name: z.string().trim().min(1, 'is required').max(191),
+  email,
+  category: z.string().trim().max(64).optional().transform((v) => v || 'General'),
+  subject: z.string().trim().max(200).optional().transform((v) => v || 'PortalOps Support Inquiry'),
+  message: z.string().trim().min(1, 'is required').max(10_000),
+});
 
-    if (!name || !email || !message) {
-      return res.status(400).json({
-        ok: false,
-        error: { message: 'Name, email, and message are required fields.' },
-      });
-    }
+// 5 messages per hour from one address: enough for a person, not for a script.
+const contactLimiter = rateLimit({ name: 'contact', limit: 5, windowSec: 60 * 60, key: (req) => req.ip });
 
-    const emailRegex = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
-    if (!emailRegex.test(String(email).trim())) {
-      return res.status(400).json({
-        ok: false,
-        error: { message: 'Please provide a valid email address.' },
-      });
-    }
-
-    await sendContactFormEmail({
-      name: String(name).trim(),
-      email: String(email).trim().toLowerCase(),
-      category: category ? String(category).trim() : 'General',
-      subject: subject ? String(subject).trim() : 'PortalOps Support Inquiry',
-      message: String(message).trim(),
-    });
-
-    return res.status(200).json({
-      ok: true,
-      message: 'Your inquiry has been successfully delivered to info@portalops.online. Our engineering team will follow up shortly.',
-    });
-  } catch (err) {
-    logger.error({ err }, 'Failed to deliver contact inquiry to info@portalops.online');
-    return res.status(500).json({
-      ok: false,
-      error: {
-        message: 'Unable to send message via mail gateway. Please email info@portalops.online directly.',
-      },
-    });
-  }
+// POST /contact: public contact form. Stored in the platform support inbox and emailed to the
+// contact inbox; the sender gets the same answer whether or not the email went out.
+router.post('/', contactLimiter, validate({ body: contactBody }), async (req, res) => {
+  await supportService.submit(req.body, req.ip);
+  res.json({
+    ok: true,
+    message: 'Thanks, your message reached the PortalOps team. We will reply by email.',
+  });
 });
 
 module.exports = router;
-

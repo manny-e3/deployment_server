@@ -45,7 +45,12 @@ function decodeScript(val) {
   return val || '';
 }
 
-function buildScript({ repoUrl, branch, path, sha, envVars = {}, preDeploy = '', postDeploy = '', healthCheckUrl = '' }) {
+/**
+ * deployKeyFile: remote path of the project's deploy key, already written by the deploy job (see
+ * utils/deployKey.js). When set, git fetches over SSH with that key only, and the file is deleted as
+ * soon as the code is checked out (and on any exit).
+ */
+function buildScript({ repoUrl, branch, path, sha, envVars = {}, preDeploy = '', postDeploy = '', healthCheckUrl = '', deployKeyFile = '' }) {
   const normalizedPath = normalizeDeploymentPath(path);
   const cleanPreDeploy = decodeScript(preDeploy);
   const cleanPostDeploy = decodeScript(postDeploy);
@@ -106,6 +111,14 @@ function buildScript({ repoUrl, branch, path, sha, envVars = {}, preDeploy = '',
     `REPO=${shellQuote(repoUrl)}; BRANCH=${shellQuote(branch)}; DIR=${shellQuote(normalizedPath)}; SHA=${shellQuote(sha ?? '')}`,
     '',
     'echo "__STEP__ Fetching $BRANCH"',
+    ...(deployKeyFile
+      ? [
+          `KEYFILE="${deployKeyFile}"`,
+          'trap \'rm -f "$KEYFILE" 2>/dev/null || true\' EXIT',
+          'export GIT_SSH_COMMAND="ssh -i \\"$KEYFILE\\" -o IdentitiesOnly=yes -o BatchMode=yes -o StrictHostKeyChecking=accept-new"',
+          'echo "Using the project\'s deploy key"',
+        ]
+      : []),
     'mkdir -p "$DIR"',
     'cd "$DIR"',
     'unset GIT_DIR GIT_WORK_TREE 2>/dev/null || true',
@@ -133,6 +146,8 @@ function buildScript({ repoUrl, branch, path, sha, envVars = {}, preDeploy = '',
     'git checkout -f -q -B "$BRANCH" FETCH_HEAD',
     'if [ -n "$SHA" ]; then git reset --hard "$SHA"; else git reset --hard FETCH_HEAD; fi',
     'echo "__COMMIT__ $(git rev-parse HEAD) $(git log -1 --pretty=%s)"',
+    // The key is only for the fetch: gone before any project command runs.
+    ...(deployKeyFile ? ['unset GIT_SSH_COMMAND', 'rm -f "$KEYFILE" 2>/dev/null || true'] : []),
   ];
 
   // Written base64-encoded so the values never appear in the script or the log.

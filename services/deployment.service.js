@@ -8,12 +8,13 @@ const targetModel = require('../models/target.model');
 const audit = require('./audit.service');
 const geminiService = require('./gemini.service');
 const governanceService = require('./governance.service');
+const planService = require('./plan.service');
 const { cancelKey, publishStatus } = require('../utils/events');
-const { env } = require('../utils/env');
 const { deployQueue, enqueueDeploy } = require('../utils/queue');
 const { redis } = require('../utils/redis');
 const { logger } = require('../utils/logger');
 const { BusinessRuleError, Conflict, NotFound } = require('../utils/errors');
+const workspaceSettings = require('../utils/workspaceSettings');
 
 const statusOf = (d, projectId) => ({ ...d, projectId, targetId: d.targetId });
 
@@ -50,7 +51,8 @@ async function start({ projectId, targetIds, branch, trigger = 'MANUAL', request
 
   if (bypassedFreeze || bypassedGuardrail) {
     await audit.record({
-      userId: user?.id,
+      ...audit.actorOf(user),
+      organizationId: project.organizationId ?? null,
       action: 'deploy.governance_bypassed',
       entity: 'project',
       entityId: projectId,
@@ -64,6 +66,24 @@ async function start({ projectId, targetIds, branch, trigger = 'MANUAL', request
     });
   }
 
+  // Workspace setting: production targets only take the default branch, main, master or release/*.
+  // (A rollback goes back to a commit that was allowed when it was deployed.)
+  if (project.organizationId && trigger !== 'ROLLBACK') {
+    const org = await prisma.organization.findUnique({ where: { id: project.organizationId }, select: { settings: true } });
+    if (workspaceSettings.resolve(org?.settings).protectedBranches) {
+      for (const t of chosen) {
+        const b = branch ?? t.branch ?? project.defaultBranch;
+        if (governanceService.inferTargetEnvironment(t.name) === 'production' && !workspaceSettings.isProtectedBranchAllowed(b, project.defaultBranch)) {
+          throw new BusinessRuleError(
+            'BRANCH_NOT_ALLOWED',
+            `Production target "${t.name}" only takes ${project.defaultBranch}, main, master or release/* branches; "${b}" is not one of them.`,
+            { targetId: t.id, branch: b },
+          );
+        }
+      }
+    }
+  }
+
   if (project.organizationId) {
     const activeOrQueued = await prisma.deployment.count({
       where: {
@@ -71,11 +91,13 @@ async function start({ projectId, targetIds, branch, trigger = 'MANUAL', request
         status: { in: ['QUEUED', 'RUNNING'] },
       },
     });
-    const MAX_CONCURRENT_ORG_DEPLOYS = Number(env.MAX_CONCURRENT_ORG_DEPLOYS) || 8;
-    if (activeOrQueued >= MAX_CONCURRENT_ORG_DEPLOYS) {
+    // The plan's limit, never above the server-wide MAX_CONCURRENT_ORG_DEPLOYS.
+    const { max } = await planService.concurrentDeployLimit(project.organizationId);
+    if (activeOrQueued >= max) {
       throw new BusinessRuleError(
         'ORG_QUEUE_LIMIT_EXCEEDED',
-        `Workspace has reached the limit of ${MAX_CONCURRENT_ORG_DEPLOYS} active/queued deployments. Please wait for current runs to complete.`,
+        `Your workspace can have ${max} deploys queued or running at once. Wait for one to finish.`,
+        { limit: 'concurrentDeploys', max },
       );
     }
   }
@@ -134,11 +156,20 @@ async function start({ projectId, targetIds, branch, trigger = 'MANUAL', request
 
     started.push(deployment);
     await audit.record({
-      userId: user?.id,
+      ...audit.actorOf(user),
+      organizationId: project.organizationId ?? null,
       action: 'deploy.started',
       entity: 'deployment',
       entityId: deployment.id,
-      details: { projectId, targetId: target.id, number: deployment.number, branch: deployBranch, trigger, requestedSha },
+      details: {
+        projectId,
+        targetId: target.id,
+        number: deployment.number,
+        branch: deployBranch,
+        trigger,
+        requestedSha,
+        ...(user?.apiToken && { apiTokenId: user.apiToken.id, apiTokenName: user.apiToken.name }),
+      },
       ip,
     });
     await publishStatus(statusOf(deployment, projectId));
@@ -187,7 +218,7 @@ async function cancel(id, user, ip) {
   if (deployment.status === 'QUEUED' && (await deploymentModel.cancelIfQueued(id))) {
     await targetModel.releaseLock(id);
     await deployQueue.remove(id).catch(() => {});
-    await audit.record({ userId: user.id, action: 'deploy.cancelled', entity: 'deployment', entityId: id, ip });
+    await audit.record({ ...audit.actorOf(user), action: 'deploy.cancelled', entity: 'deployment', entityId: id, ip });
     await publishStatus(statusOf({ ...deployment, status: 'CANCELLED', finishedAt: new Date() }, projectId));
     return { status: 'CANCELLED' };
   }
@@ -197,7 +228,7 @@ async function cancel(id, user, ip) {
   if (fresh.status === 'RUNNING' || fresh.status === 'QUEUED') {
     await redis.set(cancelKey(id), user.id, 'EX', 3600);
     await audit.record({
-      userId: user.id,
+      ...audit.actorOf(user),
       action: 'deploy.cancel_requested',
       entity: 'deployment',
       entityId: id,
@@ -227,7 +258,7 @@ async function rollback(id, user, ip) {
     throw new Conflict('DEPLOY_ALREADY_RUNNING', `A deploy is already running on ${from.target.name}`);
   }
   await audit.record({
-    userId: user.id,
+    ...audit.actorOf(user),
     action: 'deploy.rollback',
     entity: 'deployment',
     entityId: started[0].id,
@@ -237,8 +268,45 @@ async function rollback(id, user, ip) {
   return started[0];
 }
 
+/**
+ * Runs a failed or cancelled deploy again on the same target and branch (and the same pinned
+ * commit, for a rollback or webhook deploy). Never touches the project's other targets.
+ */
+async function retry(id, user, ip) {
+  const from = await get(id, user);
+  if (!['FAILED', 'CANCELLED'].includes(from.status)) {
+    throw new BusinessRuleError('NOT_RETRYABLE', `Only a failed or cancelled deploy can be retried (this one is ${from.status})`);
+  }
+  const { started, skipped } = await start({
+    projectId: from.target.project.id,
+    targetIds: [from.targetId],
+    branch: from.branch,
+    trigger: from.trigger === 'ROLLBACK' ? 'ROLLBACK' : 'MANUAL',
+    requestedSha: from.requestedSha ?? null,
+    user,
+    ip,
+  });
+  if (!started.length) {
+    const reason = skipped[0]?.reason;
+    if (reason === 'QUEUE_UNAVAILABLE') {
+      throw new BusinessRuleError('QUEUE_UNAVAILABLE', 'The deploy queue is unavailable; try again shortly');
+    }
+    throw new Conflict('DEPLOY_ALREADY_RUNNING', `A deploy is already running on ${from.target.name}`);
+  }
+  await audit.record({
+    ...audit.actorOf(user),
+    action: 'deploy.retry',
+    entity: 'deployment',
+    entityId: started[0].id,
+    details: { fromDeploymentId: id },
+    ip,
+  });
+  return started[0];
+}
+
 async function triage(id, actor) {
   const deployment = await get(id, actor);
+  await planService.assertFeature(actor?.organizationId, 'aiFeatures');
   const rows = await deploymentLogModel.listAfter(id, 0, 500);
   const target = await prisma.target.findUnique({
     where: { id: deployment.targetId },
@@ -267,6 +335,7 @@ async function triage(id, actor) {
 
 async function generateClientNotes(id, { tone = 'professional', force = false } = {}, actor) {
   const deployment = await get(id, actor);
+  await planService.assertFeature(actor?.organizationId, 'aiFeatures');
 
   if (!force && tone === 'professional' && deployment.clientNotes) {
     return { notes: deployment.clientNotes, clientNotes: deployment.clientNotes };
@@ -297,4 +366,4 @@ async function generateClientNotes(id, { tone = 'professional', force = false } 
   return { notes, clientNotes: notes };
 }
 
-module.exports = { start, list, get, logs, cancel, rollback, triage, generateClientNotes };
+module.exports = { start, list, get, logs, cancel, rollback, retry, triage, generateClientNotes };

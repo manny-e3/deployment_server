@@ -41,6 +41,10 @@ exports.removeTarget = async (req, res) => {
   res.status(204).end();
 };
 
+exports.compare = async (req, res) => {
+  res.json(await projectService.compare(req.params.id, req.query, req.user));
+};
+
 exports.generateScripts = async (req, res) => {
   res.json(await projectService.generateScripts(req.params.id, req.body, req.user));
 };

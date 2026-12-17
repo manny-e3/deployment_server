@@ -67,7 +67,7 @@ if [ "$(id -u)" -ne 0 ]; then
   echo -e "\${C_BLUE}==> Finalizing handshake with PortalOps...\${C_RESET}"
 
   CALLBACK_PAYLOAD="{\\"hostname\\":\\"$(hostname 2>/dev/null || echo cpanel)\\",\\"os\\":\\"$(uname -s 2>/dev/null || echo Linux)\\",\\"kernel\\":\\"$(uname -r 2>/dev/null || echo unknown)\\",\\"user\\":\\"\${CURRENT_USER}\\"}"
-  curl -s -X POST "${baseUrl}/setup/${token}/complete" \\
+  curl -s -X POST "${baseUrl}/api/v1/setup/${token}/complete" \\
     -H "Content-Type: application/json" \\
     -d "\${CALLBACK_PAYLOAD}" >/dev/null 2>&1 || true
 
@@ -137,7 +137,7 @@ chmod 0440 "\${SUDOERS_FILE}"
 # 4. Notify PortalOps platform of completion
 echo -e "\${C_BLUE}==> Finalizing handshake with PortalOps...\${C_RESET}"
 CALLBACK_PAYLOAD="{\\"hostname\\":\\"$(hostname)\\",\\"os\\":\\"$(uname -s)\\",\\"kernel\\":\\"$(uname -r)\\"}"
-curl -s -X POST "${baseUrl}/setup/${token}/complete" \\
+curl -s -X POST "${baseUrl}/api/v1/setup/${token}/complete" \\
   -H "Content-Type: application/json" \\
   -d "\${CALLBACK_PAYLOAD}" >/dev/null 2>&1 || true
 
@@ -162,7 +162,9 @@ echo -e "\${C_GREEN}============================================================
 
 /**
  * POST /setup/:token/complete
- * Handshake callback invoked by the curl script after running on the server.
+ * Callback from the setup script once it has run. Anyone holding the token can call it, so it only
+ * records that the script ran, once per token. It never marks the server reachable: only a real SSH
+ * test (POST /servers/:id/test) sets lastCheckOk.
  */
 router.post('/:token/complete', async (req, res) => {
   const token = (req.params.token || '').replace(/\.sh$/i, '');
@@ -173,17 +175,18 @@ router.post('/:token/complete', async (req, res) => {
       res.status(404).json({ error: 'Setup token not found' });
       return;
     }
-
-    const updateData = {
-      setupCompletedAt: new Date(),
-      lastCheckAt: new Date(),
-      lastCheckOk: true,
-    };
-    if (req.body?.user && (!server.username || server.username === 'portalops')) {
-      updateData.username = req.body.user;
+    if (server.setupCompletedAt) {
+      res.status(409).json({ error: 'Setup was already completed for this server' });
+      return;
     }
 
-    const updated = await serverModel.update(server.id, updateData);
+    const updateData = { setupCompletedAt: new Date() };
+    const user = typeof req.body?.user === 'string' ? req.body.user.trim() : '';
+    if (/^[a-z_][a-z0-9_-]{0,31}$/i.test(user) && (!server.username || server.username === 'portalops')) {
+      updateData.username = user;
+    }
+
+    await serverModel.update(server.id, updateData);
 
     logger.info({ serverId: server.id, name: server.name }, 'Server 1-line setup completed successfully');
 
@@ -191,7 +194,7 @@ router.post('/:token/complete', async (req, res) => {
       ok: true,
       serverId: server.id,
       name: server.name,
-      message: 'Server configured and connected successfully',
+      message: 'Setup finished. Run a connection test from PortalOps to confirm SSH access.',
     });
   } catch (err) {
     logger.error({ err, token }, 'Failed to complete server setup handshake');

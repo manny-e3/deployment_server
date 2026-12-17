@@ -227,6 +227,7 @@ async function evaluateDeploymentGovernance({ organizationId = null, targets = [
 }
 
 module.exports = {
+  inferTargetEnvironment,
   listFreezeWindows,
   createFreezeWindow,
   updateFreezeWindow,

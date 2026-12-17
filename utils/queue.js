@@ -20,13 +20,18 @@ const enqueueDeploy = (deploymentId) =>
     { jobId: deploymentId, attempts: 1, removeOnComplete: 1000, removeOnFail: 1000 },
   );
 
-/** Schedules the nightly log clean-up at 03:00 UTC (safe to call on every start). */
-const scheduleMaintenance = () =>
-  maintenanceQueue.upsertJobScheduler(
-    'log-retention',
-    { pattern: '0 3 * * *', tz: 'UTC' },
-    { name: 'log-retention', opts: { removeOnComplete: 30, removeOnFail: 30 } },
-  );
+/**
+ * Schedules the maintenance jobs (safe to call on every start), all in UTC:
+ * log clean-up 03:00, usage snapshot 00:15, database backup per BACKUP_SCHEDULE ("off" = none).
+ */
+async function scheduleMaintenance(backupSchedule = 'off') {
+  const opts = { removeOnComplete: 30, removeOnFail: 30 };
+  const upsert = (name, pattern) => maintenanceQueue.upsertJobScheduler(name, { pattern, tz: 'UTC' }, { name, opts });
+  await upsert('log-retention', '0 3 * * *');
+  await upsert('usage-snapshot', '15 0 * * *');
+  if (backupSchedule && backupSchedule !== 'off') await upsert('db-backup', backupSchedule);
+  else await maintenanceQueue.removeJobScheduler('db-backup');
+}
 
 module.exports = {
   DEPLOY_QUEUE,

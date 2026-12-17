@@ -2,16 +2,20 @@ const { hashPassword, verifyPassword } = require('../utils/password');
 const prisma = require('../models/prisma');
 const userModel = require('../models/user.model');
 const organizationModel = require('../models/organization.model');
+const planCatalog = require('./planCatalog.service');
 const refreshTokenModel = require('../models/refreshToken.model');
 const passwordResetTokenModel = require('../models/passwordResetToken.model');
 const emailConfirmationTokenModel = require('../models/emailConfirmationToken.model');
 const emailService = require('./email.service');
+const mfaService = require('./mfa.service');
 const audit = require('./audit.service');
 const authCache = require('../utils/authCache');
 const { env } = require('../utils/env');
 const { logger } = require('../utils/logger');
 const { BadRequest, Unauthorized, Conflict } = require('../utils/errors');
 const { checkDisposableEmail } = require('../utils/disposableEmail');
+const platformSettings = require('./platformSettings.service');
+const workspaceSettings = require('../utils/workspaceSettings');
 const { encrypt } = require('../utils/crypto');
 const {
   durationToMs,
@@ -32,6 +36,8 @@ const toPublic = ({
   role,
   roleTitle,
   isSuperAdmin,
+  platformRole,
+  mfaEnabled,
   isActive,
   isEmailVerified,
   notifyDeployFailures,
@@ -49,6 +55,8 @@ const toPublic = ({
   role,
   roleTitle: roleTitle || null,
   isSuperAdmin: Boolean(isSuperAdmin),
+  platformRole: platformRole ?? null,
+  mfaEnabled: Boolean(mfaEnabled),
   isActive,
   isEmailVerified: Boolean(isEmailVerified),
   notifyDeployFailures: notifyDeployFailures !== false,
@@ -113,10 +121,50 @@ async function login({ email, password, ip }) {
     }
   }
 
+  if (user.mfaEnabled) return requireSecondFactor(user, 'password', ip);
+
   const updated = await userModel.update(user.id, { lastLoginAt: new Date() });
   await authCache.invalidate(user.id);
   const tokens = await issueSession(updated);
   await audit.record({ userId: user.id, action: 'auth.login', entity: 'user', entityId: user.id, ip });
+  return { user: toPublic(updated), tokens };
+}
+
+/**
+ * The password (or Google / GitHub) was right but the user has 2FA on: no session yet, only a
+ * short-lived challenge to send back with a code to /auth/mfa/verify.
+ */
+async function requireSecondFactor(user, method, ip) {
+  const mfaToken = await mfaService.createChallenge(user.id, method);
+  await audit.record({ userId: user.id, action: 'auth.mfa_challenged', entity: 'user', entityId: user.id, details: { method }, ip });
+  return { mfa: { mfaToken } };
+}
+
+/** Second step of a 2FA sign-in: checks the code and starts the session. */
+async function completeMfaLogin({ mfaToken, code, ip }) {
+  const { userId, method, codeType } = await mfaService.consumeChallenge(mfaToken, code);
+  const user = await userModel.findByIdWithHash(userId);
+  if (!user?.isActive) throw new Unauthorized('This account is inactive.', 'ACCOUNT_INACTIVE');
+  if (user.organizationId) {
+    const org = await prisma.organization.findUnique({ where: { id: user.organizationId }, select: { isActive: true } });
+    if (org && org.isActive === false && !user.isSuperAdmin) {
+      throw new Unauthorized(
+        'This workspace is currently suspended by platform administration. Please contact support.',
+        'WORKSPACE_SUSPENDED',
+      );
+    }
+  }
+  const updated = await userModel.update(user.id, { lastLoginAt: new Date() });
+  await authCache.invalidate(user.id);
+  const tokens = await issueSession(updated);
+  await audit.record({
+    userId: user.id,
+    action: 'auth.login',
+    entity: 'user',
+    entityId: user.id,
+    details: { method, secondFactor: codeType },
+    ip,
+  });
   return { user: toPublic(updated), tokens };
 }
 
@@ -142,6 +190,18 @@ async function refresh({ refreshToken, ip }) {
 
   if (row.revokedAt) throw await reuse();
   if (row.expiresAt <= new Date() || !row.user.isActive) throw sessionEnded;
+
+  // Workspace setting "sign out after inactivity". The app refreshes when its access token runs
+  // out, so the time since this refresh token was issued is at most the idle time plus the
+  // access token's lifetime.
+  if (row.user.organizationId) {
+    const org = await prisma.organization.findUnique({ where: { id: row.user.organizationId }, select: { settings: true } });
+    const idle = workspaceSettings.resolve(org?.settings).sessionIdleMinutes;
+    if (idle !== null && Date.now() - new Date(row.createdAt).getTime() > idle * 60_000 + durationToMs(env.ACCESS_TOKEN_TTL)) {
+      await refreshTokenModel.revokeIfActive(row.id);
+      throw new Unauthorized('You were signed out after a period of inactivity', 'SESSION_IDLE');
+    }
+  }
 
   // Claim the token atomically: if two requests race, only one wins.
   if (!(await refreshTokenModel.revokeIfActive(row.id))) throw await reuse();
@@ -330,14 +390,27 @@ async function resetPassword({ token, newPassword, ip }) {
   return { message: 'Your password has been reset successfully. You can now log in.' };
 }
 
-/** Registers a new user account, sends confirmation email, records audit event, and returns tokens. */
-async function register({ name, email, password, organizationName, role, ip }) {
-  const cleanEmail = email.toLowerCase().trim();
-
+/**
+ * Throws when a new account may not be made for this email: sign-up closed or invite-only
+ * (platform setting), a disposable address, or a domain platform owners blocked.
+ * Invitations don't come through here, so they keep working when sign-up is closed.
+ */
+async function assertSignUpAllowed(cleanEmail) {
+  await platformSettings.assertCanSignUp();
   const disposableCheck = checkDisposableEmail(cleanEmail);
   if (disposableCheck.isDisposable) {
     throw new BadRequest('DISPOSABLE_EMAIL', disposableCheck.message);
   }
+  if (await platformSettings.isBlockedDomain(cleanEmail)) {
+    throw new BadRequest('EMAIL_DOMAIN_BLOCKED', 'Sign-ups from this email domain are not accepted.');
+  }
+}
+
+/** Registers a new user account, sends confirmation email, records audit event, and returns tokens. */
+async function register({ name, email, password, organizationName, role, ip }) {
+  const cleanEmail = email.toLowerCase().trim();
+
+  await assertSignUpAllowed(cleanEmail);
 
   const existing = await userModel.findByEmailWithHash(cleanEmail);
   if (existing) {
@@ -353,7 +426,7 @@ async function register({ name, email, password, organizationName, role, ip }) {
   }
 
   const orgName = organizationName?.trim() || `${name.trim()}'s Workspace`;
-  const org = await organizationModel.create({ name: orgName });
+  const org = await organizationModel.create({ name: orgName, plan: 'TRIAL', trialEndsAt: await planCatalog.trialEnd() });
 
   const passwordHash = await hashPassword(password);
   const user = await userModel.create({
@@ -619,9 +692,10 @@ async function loginWithGoogle({ googleId, email, name, avatarUrl, ip }) {
         ...(cleanAvatarUrl ? { avatarUrl: cleanAvatarUrl } : {}),
       });
     } else {
+      await assertSignUpAllowed(cleanEmail);
       isNewUser = true;
       user = await prisma.$transaction(async (tx) => {
-        const org = await organizationModel.create({ name: `${displayName}'s Workspace` }, tx);
+        const org = await organizationModel.create({ name: `${displayName}'s Workspace`, plan: 'TRIAL', trialEndsAt: await planCatalog.trialEnd() }, tx);
         return userModel.create(
           {
             name: displayName,
@@ -662,6 +736,8 @@ async function loginWithGoogle({ googleId, email, name, avatarUrl, ip }) {
     ...(cleanAvatarUrl && user.avatarUrl !== cleanAvatarUrl ? { avatarUrl: cleanAvatarUrl } : {}),
   });
   await authCache.invalidate(user.id);
+  // (lastLoginAt is set again when the 2FA step completes.)
+  if (updated.mfaEnabled) return requireSecondFactor(updated, 'google', ip);
   const tokens = await issueSession(updated);
 
   await audit.record({
@@ -708,9 +784,10 @@ async function loginWithGitHub({
         ...(cleanAvatarUrl && !existingByEmail.avatarUrl ? { avatarUrl: cleanAvatarUrl } : {}),
       });
     } else {
+      await assertSignUpAllowed(cleanEmail);
       isNewUser = true;
       user = await prisma.$transaction(async (tx) => {
-        const org = await organizationModel.create({ name: `${displayName}'s Workspace` }, tx);
+        const org = await organizationModel.create({ name: `${displayName}'s Workspace`, plan: 'TRIAL', trialEndsAt: await planCatalog.trialEnd() }, tx);
         return userModel.create(
           {
             name: displayName,
@@ -755,6 +832,7 @@ async function loginWithGitHub({
     ...(cleanAvatarUrl && !user.avatarUrl ? { avatarUrl: cleanAvatarUrl } : {}),
   });
   await authCache.invalidate(user.id);
+  if (updated.mfaEnabled) return requireSecondFactor(updated, 'github', ip);
   const tokens = await issueSession(updated);
 
   await audit.record({
@@ -770,6 +848,7 @@ async function loginWithGitHub({
 }
 
 module.exports = {
+  completeMfaLogin,
   hashPassword,
   endAllSessions,
   register,

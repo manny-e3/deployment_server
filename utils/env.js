@@ -54,7 +54,8 @@ const envSchema = z.object({
     .union([z.boolean(), z.enum(['true', 'false'])])
     .optional()
     .transform((v) => v === true || v === 'true'),
-  MAIL_FROM: z.string().default('PortallOps <denverimousines@gmail.com>'),
+  // Sender address. Defaults to "PortalOps <SMTP_USER>", which is what most SMTP providers require.
+  MAIL_FROM: z.string().optional(),
 
   // AI / Gemini Operations
   GEMINI_API_KEY: z.string().optional(),
@@ -70,6 +71,12 @@ const envSchema = z.object({
   GITHUB_CLIENT_SECRET: z.string().optional(),
   GITHUB_CALLBACK_URL: z.url().optional(),
 
+  // Platform console: platform staff must have two-factor sign-in on (set false only for local dev).
+  PLATFORM_REQUIRE_MFA: z
+    .union([z.boolean(), z.enum(['true', 'false'])])
+    .default(true)
+    .transform((v) => v === true || v === 'true'),
+
   // Worker
   WORKER_CONCURRENCY: positiveInt.default(5),
   DEPLOY_TIMEOUT_MIN: positiveInt.default(30),
@@ -77,6 +84,14 @@ const envSchema = z.object({
   PROJECT_DEPLOY_CONCURRENCY: positiveInt.default(3),
   MAX_CONCURRENT_ORG_DEPLOYS: positiveInt.default(8),
   LOG_RETENTION_DAYS: positiveInt.default(90),
+  // Database backups: cron pattern (UTC) for the scheduled backup, or "off"; how many to keep; where.
+  BACKUP_SCHEDULE: z.string().trim().default('30 2 * * *'),
+  BACKUP_KEEP: positiveInt.default(14),
+  BACKUP_DIR: z.string().optional(),
+  // Billing through Paystack: the secret key (sk_test_... or sk_live_...) and the plan code of
+  // the Pro plan made in the Paystack dashboard (PLN_...). Billing is off until both are set.
+  PAYSTACK_SECRET_KEY: z.string().optional(),
+  PAYSTACK_PRO_PLAN: z.string().optional(),
 });
 
 /**

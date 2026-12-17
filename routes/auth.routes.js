@@ -2,7 +2,7 @@ const { Router } = require('express');
 const auth = require('../controllers/auth.controller');
 const authenticate = require('../middlewares/authenticate');
 const validate = require('../middlewares/validate');
-const { loginLimiter, registerLimiter, forgotPasswordLimiter } = require('../middlewares/rateLimit');
+const { loginLimiter, mfaLimiter, registerLimiter, forgotPasswordLimiter } = require('../middlewares/rateLimit');
 const {
   changePasswordBody,
   updateProfileBody,
@@ -13,10 +13,16 @@ const {
   acceptInviteBody,
   forgotPasswordBody,
   resetPasswordBody,
+  mfaCodeBody,
+  mfaVerifyBody,
 } = require('../utils/schemas');
 
 const router = Router();
 
+// GET /auth/registration: whether the sign-up form should be offered (open, invite_only, closed).
+router.get('/registration', async (_req, res) => {
+  res.json({ mode: await require('../services/platformSettings.service').get('registrationMode') });
+});
 router.post('/register', validate({ body: registerBody }), registerLimiter, auth.register);
 router.post('/confirm-email', auth.confirmEmail);
 router.get('/confirm-email', auth.confirmEmail);
@@ -29,6 +35,12 @@ router.post('/google/exchange', auth.googleExchange);
 router.get('/github', auth.githubAuth);
 router.post('/github/exchange', auth.githubExchange);
 router.post('/refresh', auth.refresh);
+router.post('/mfa/verify', validate({ body: mfaVerifyBody }), mfaLimiter, auth.verifyMfa);
+router.get('/mfa', authenticate, auth.mfaStatus);
+router.post('/mfa/setup', authenticate, auth.mfaSetup);
+router.post('/mfa/enable', authenticate, validate({ body: mfaCodeBody }), auth.mfaEnable);
+router.post('/mfa/disable', authenticate, validate({ body: mfaCodeBody }), auth.mfaDisable);
+router.post('/mfa/recovery-codes', authenticate, validate({ body: mfaCodeBody }), auth.mfaRecoveryCodes);
 router.post('/logout', auth.logout);
 router.post('/forgot-password', validate({ body: forgotPasswordBody }), forgotPasswordLimiter, auth.forgotPassword);
 router.get('/verify-reset-token', auth.verifyResetToken);

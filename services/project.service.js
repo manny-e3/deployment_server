@@ -3,9 +3,12 @@ const projectModel = require('../models/project.model');
 const deploymentModel = require('../models/deployment.model');
 const audit = require('./audit.service');
 const geminiService = require('./gemini.service');
+const planService = require('./plan.service');
+const githubService = require('./github.service');
+const prisma = require('../models/prisma');
 const { encrypt } = require('../utils/crypto');
 const { diffFields } = require('../utils/diff');
-const { Conflict, NotFound } = require('../utils/errors');
+const { BusinessRuleError, Conflict, NotFound } = require('../utils/errors');
 
 const newWebhookSecret = () => crypto.randomBytes(32).toString('hex');
 
@@ -53,6 +56,7 @@ async function getPlain(id, actor) {
 
 /** Creates a project. The webhook secret is in this response only; it is stored encrypted. */
 async function create(body, actor, ip) {
+  await planService.assertCanAdd(actor?.organizationId, 'projects');
   const webhookSecret = newWebhookSecret();
   const project = await projectModel.create({
     ...body,
@@ -121,6 +125,7 @@ async function regenerateWebhookSecret(id, actor, ip) {
 
 async function generateScripts(id, { manifestFiles, serverOs, webServer, targetPath } = {}, actor) {
   const project = await getPlain(id, actor);
+  await planService.assertFeature(actor?.organizationId, 'aiFeatures');
   return await geminiService.generateDeploymentScripts({
     manifestFiles: manifestFiles || {},
     serverOs: serverOs || 'Ubuntu Linux VPS',
@@ -129,4 +134,36 @@ async function generateScripts(id, { manifestFiles, serverOs, webServer, targetP
   });
 }
 
-module.exports = { list, get, getPlain, create, update, remove, regenerateWebhookSecret, generateScripts };
+/**
+ * What a deploy would ship: commits between what a target runs and the branch (or commit) to deploy.
+ * Without baseSha, the base is the target's last successful deploy; a target never deployed
+ * gets the latest commits on the branch instead.
+ */
+async function compare(id, { baseSha, headRef, targetId }, actor) {
+  const project = await get(id, actor);
+  const target = targetId ? project.targets.find((t) => t.id === targetId) : null;
+  if (targetId && !target) {
+    throw new BusinessRuleError('UNKNOWN_TARGET', 'This target is not part of this project', { targetIds: [targetId] });
+  }
+
+  let base = baseSha ?? null;
+  if (!base && target) {
+    const last = await prisma.deployment.findFirst({
+      where: { targetId: target.id, status: 'SUCCESS', commitSha: { not: null } },
+      orderBy: { finishedAt: 'desc' },
+      select: { commitSha: true },
+    });
+    base = last?.commitSha ?? null;
+  }
+  const head = headRef || target?.branch || project.defaultBranch;
+
+  const result = await githubService.compareCommits({
+    userId: actor?.id,
+    repoUrl: project.repoUrl,
+    base,
+    head,
+  });
+  return { ...result, projectId: project.id, targetId: target?.id ?? null };
+}
+
+module.exports = { list, get, getPlain, create, update, remove, regenerateWebhookSecret, generateScripts, compare };

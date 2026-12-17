@@ -121,7 +121,7 @@ exports.callback = async (req, res) => {
         return redirectError('A verified email address on your GitHub account is required.');
       }
 
-      const { user, tokens } = await authService.loginWithGitHub({
+      const { user, tokens, mfa } = await authService.loginWithGitHub({
         githubId: ghUser.id,
         githubUsername: ghUser.login,
         accessToken: tokenData.access_token,
@@ -131,9 +131,13 @@ exports.callback = async (req, res) => {
         ip: req.ip,
       });
 
-      const csrfToken = setSessionCookies(res, tokens);
       const exchangeCode = randomToken();
-      await saveOAuthExchange(exchangeCode, { user, tokens, csrfToken });
+      if (mfa) {
+        await saveOAuthExchange(exchangeCode, { mfa });
+      } else {
+        const csrfToken = setSessionCookies(res, tokens);
+        await saveOAuthExchange(exchangeCode, { user, tokens, csrfToken });
+      }
 
       return res.redirect(
         `${frontendUrl}/auth/callback?provider=github&code=${encodeURIComponent(exchangeCode)}`,

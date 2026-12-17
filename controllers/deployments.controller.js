@@ -34,6 +34,10 @@ exports.rollback = async (req, res) => {
   res.status(202).json(await deploymentService.rollback(req.params.id, req.user, req.ip));
 };
 
+exports.retry = async (req, res) => {
+  res.status(202).json(await deploymentService.retry(req.params.id, req.user, req.ip));
+};
+
 exports.triage = async (req, res) => {
   res.json(await deploymentService.triage(req.params.id, req.user));
 };

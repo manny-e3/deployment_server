@@ -1,5 +1,6 @@
 const authService = require('../services/auth.service');
 const emailService = require('../services/email.service');
+const mfaService = require('../services/mfa.service');
 const userModel = require('../models/user.model');
 const { loginLimiter, registerLimiter } = require('../middlewares/rateLimit');
 const { REFRESH_COOKIE, clearSessionCookies, setSessionCookies } = require('../utils/cookies');
@@ -48,10 +49,14 @@ exports.register = async (req, res) => {
   });
 };
 
+/** The answer when a sign-in still needs a 2FA code: no cookies, no tokens. */
+const mfaRequiredBody = (mfa) => ({ mfaRequired: true, mfaToken: mfa.mfaToken });
+
 exports.login = async (req, res) => {
   const { email, password } = req.body;
-  const { user, tokens } = await authService.login({ email, password, ip: req.ip });
+  const { user, tokens, mfa } = await authService.login({ email, password, ip: req.ip });
   await loginLimiter.reset(req);
+  if (mfa) return res.json(mfaRequiredBody(mfa));
   const csrfToken = setSessionCookies(res, tokens);
   res.json({
     ...user,
@@ -59,6 +64,33 @@ exports.login = async (req, res) => {
     refreshToken: tokens.refreshToken,
     csrfToken,
   });
+};
+
+// Second step of a 2FA sign-in.
+exports.verifyMfa = async (req, res) => {
+  const { user, tokens } = await authService.completeMfaLogin({ mfaToken: req.body.mfaToken, code: req.body.code, ip: req.ip });
+  const csrfToken = setSessionCookies(res, tokens);
+  res.json({ ...user, accessToken: tokens.accessToken, refreshToken: tokens.refreshToken, csrfToken });
+};
+
+exports.mfaStatus = async (req, res) => {
+  res.json(await mfaService.status(req.user.id));
+};
+
+exports.mfaSetup = async (req, res) => {
+  res.json(await mfaService.startSetup(req.user));
+};
+
+exports.mfaEnable = async (req, res) => {
+  res.json(await mfaService.enable(req.user, req.body.code, req.ip));
+};
+
+exports.mfaDisable = async (req, res) => {
+  res.json(await mfaService.disable(req.user, req.body.code, req.ip));
+};
+
+exports.mfaRecoveryCodes = async (req, res) => {
+  res.json(await mfaService.regenerateRecoveryCodes(req.user, req.body.code, req.ip));
 };
 
 exports.refresh = async (req, res) => {
@@ -91,9 +123,24 @@ exports.logout = async (req, res) => {
 exports.me = async (req, res) => {
   const user = await userModel.findById(req.user.id);
   if (!user) return res.status(404).json({ error: { code: 'NOT_FOUND', message: 'User not found' } });
+  const view = req.user.supportSession;
+  if (view) {
+    // Support staff viewing a workspace: show them as a viewer of it.
+    return res.json({
+      ...user,
+      organizationId: view.organizationId,
+      organization: { id: view.organizationId, name: view.organizationName },
+      organizationName: view.organizationName,
+      role: 'VIEWER',
+      isSuperAdmin: false,
+      platformRole: null,
+      supportSession: view,
+    });
+  }
   res.json({
     ...user,
     organizationName: user.organization?.name || 'Primary Workspace',
+    mfaRequiredByWorkspace: Boolean(req.user.mfaRequiredByWorkspace),
   });
 };
 
@@ -329,7 +376,7 @@ exports.googleCallback = async (req, res) => {
       return res.redirect(`${frontendUrl}/login?error=${encodeURIComponent('A verified Google email address is required.')}`);
     }
 
-    const { user, tokens } = await authService.loginWithGoogle({
+    const { user, tokens, mfa } = await authService.loginWithGoogle({
       googleId: profile.sub,
       email: profile.email,
       name: profile.name,
@@ -337,9 +384,13 @@ exports.googleCallback = async (req, res) => {
       ip: req.ip,
     });
 
-    const csrfToken = setSessionCookies(res, tokens);
     const exchangeCode = randomToken();
-    await saveOAuthExchange(exchangeCode, { user, tokens, csrfToken });
+    if (mfa) {
+      await saveOAuthExchange(exchangeCode, { mfa });
+    } else {
+      const csrfToken = setSessionCookies(res, tokens);
+      await saveOAuthExchange(exchangeCode, { user, tokens, csrfToken });
+    }
 
     return res.redirect(`${frontendUrl}/auth/callback?code=${encodeURIComponent(exchangeCode)}`);
   } catch (err) {
@@ -358,6 +409,7 @@ exports.googleExchange = async (req, res) => {
   if (!data) {
     throw new BadRequest('EXPIRED_OAUTH_CODE', 'This sign-in session has expired. Please try again.');
   }
+  if (data.mfa) return res.json(mfaRequiredBody(data.mfa));
 
   const csrfToken = setSessionCookies(res, data.tokens);
   res.json({

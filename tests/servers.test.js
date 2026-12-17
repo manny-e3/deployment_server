@@ -198,3 +198,26 @@ describe('POST /servers/:id/test against the sshd container', () => {
     assert.equal(res.body.error.code, 'SSH_UNREACHABLE');
   });
 });
+
+describe('trying credentials before saving a server', () => {
+  it('connects without saving anything and reports what it found', async () => {
+    const { name: _name, ...creds } = sshdServer();
+    const res = await as(admin, 'post', '/servers/test-connection').send(creds).expect(200);
+    assert.equal(res.body.ok, true);
+    assert.match(res.body.fingerprint, /^SHA256:/);
+    assert.equal(await prisma.server.count(), 0);
+    assert.equal(await prisma.auditLog.count({ where: { action: 'server.probed' } }), 1);
+  });
+
+  it('reports a failed connection as a 422 with the reason', async () => {
+    const res = await as(admin, 'post', '/servers/test-connection')
+      .send({ host: '127.0.0.1', port: 1, username: 'nobody', authType: 'PASSWORD', secret: 'x' })
+      .expect(422);
+    assert.match(res.body.error.code, /^SSH_/);
+  });
+
+  it('is for admins only', async () => {
+    const { name: _name, ...creds } = sshdServer();
+    await as(viewer, 'post', '/servers/test-connection').send(creds).expect(403);
+  });
+});

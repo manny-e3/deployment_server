@@ -73,6 +73,11 @@ describe('BYOS 1-liner setup flow', () => {
 
     assert.strictEqual(updatedStatusRes.body.configured, true);
     assert.ok(updatedStatusRes.body.completedAt);
+    // The callback alone never marks the server reachable; only a real SSH test does.
+    assert.notStrictEqual(updatedStatusRes.body.lastCheckOk, true);
+
+    // A token completes setup once.
+    await request(app).post(`/setup/${server.setupToken}/complete`).send({}).expect(409);
   });
 });
 

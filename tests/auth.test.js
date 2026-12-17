@@ -152,12 +152,12 @@ describe('PATCH /auth/password', () => {
     const res = await agent
       .patch('/api/v1/auth/password')
       .set('X-CSRF-Token', csrf)
-      .send({ currentPassword: 'not-my-password', newPassword: 'a-brand-new-password' })
+      .send({ currentPassword: 'not-my-password', newPassword: 'a-brand-new-password-7' })
       .expect(400);
     assert.equal(res.body.error.code, 'INVALID_CURRENT_PASSWORD');
   });
 
-  it('refuses a new password shorter than 6 characters', async () => {
+  it('refuses a new password shorter than 8 characters', async () => {
     const user = await createUser('VIEWER');
     const { agent, csrf } = await login(app, user);
     const res = await agent
@@ -176,12 +176,12 @@ describe('PATCH /auth/password', () => {
     await laptop.agent
       .patch('/api/v1/auth/password')
       .set('X-CSRF-Token', laptop.csrf)
-      .send({ currentPassword: PASSWORD, newPassword: 'a-brand-new-password' })
+      .send({ currentPassword: PASSWORD, newPassword: 'a-brand-new-password-7' })
       .expect(204);
 
     await laptop.agent.get('/api/v1/auth/me').expect(200);
     await phone.agent.get('/api/v1/auth/me').expect(401);
-    await login(app, user, 'a-brand-new-password');
+    await login(app, user, 'a-brand-new-password-7');
   });
 });
 
@@ -358,16 +358,13 @@ describe('POST /auth/register', () => {
     assert.equal(res.body.error.code, 'EMAIL_EXISTS');
   });
 
-  it('refuses passwords shorter than 6 characters', async () => {
-    const res = await request(app)
-      .post('/api/v1/auth/register')
-      .send({
-        name: 'Short Pwd',
-        email: 'short@example.com',
-        password: '12345',
-      })
-      .expect(400);
-
-    assert.equal(res.body.error.code, 'VALIDATION_FAILED');
+  it('refuses passwords shorter than 8 characters, or without a letter and a number', async () => {
+    for (const password of ['abc1234', 'abcdefghij', '1234567890']) {
+      const res = await request(app)
+        .post('/api/v1/auth/register')
+        .send({ name: 'Short Pwd', email: 'short@example.com', password })
+        .expect(400);
+      assert.equal(res.body.error.code, 'VALIDATION_FAILED');
+    }
   });
 });

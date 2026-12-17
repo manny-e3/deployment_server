@@ -35,7 +35,8 @@ const hasPretty = (() => {
   }
 })();
 
-// Logs go to the console and to logs/app.log. Tests log nothing.
+// Logs go to the console and to rotating files in logs/ (app.1.log, app.2.log, ...):
+// a new file each day or at 20 MB, keeping the 7 most recent. Tests log nothing.
 function destination() {
   if (env.NODE_ENV === 'test') return undefined;
   try {
@@ -47,8 +48,15 @@ function destination() {
           }
         : { target: 'pino/file', options: { destination: 1 } };
     const fileTarget = {
-      target: 'pino/file',
-      options: { destination: path.join(__dirname, '..', 'logs', 'app.log'), mkdir: true },
+      target: 'pino-roll',
+      options: {
+        file: path.join(__dirname, '..', 'logs', 'app'),
+        extension: '.log',
+        frequency: 'daily',
+        size: '20m',
+        limit: { count: 7 },
+        mkdir: true,
+      },
     };
     return pino.transport({
       targets: [consoleTarget, fileTarget].map((t) => ({ ...t, level: env.LOG_LEVEL })),

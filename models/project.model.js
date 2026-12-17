@@ -1,6 +1,6 @@
 const prisma = require('./prisma');
 
-// Fields the API may return. webhookSecretEnc is never selected here.
+// Fields the API may return. webhookSecretEnc and deployKeyEnc are never selected here.
 const publicFields = {
   id: true,
   organizationId: true,
@@ -8,6 +8,7 @@ const publicFields = {
   repoUrl: true,
   defaultBranch: true,
   autoDeploy: true,
+  deployKeyFingerprint: true,
   createdAt: true,
   updatedAt: true,
 };

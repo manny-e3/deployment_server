@@ -14,13 +14,16 @@ const email = z
   .trim()
   .toLowerCase()
   .pipe(z.email('must be a valid email address').max(191));
+// The same rule everywhere a password is set: sign-up, invites, reset and change.
 const newPassword = z
   .string()
-  .min(6, 'must be at least 6 characters')
-  .max(128, 'must be at most 128 characters');
+  .min(8, 'must be at least 8 characters')
+  .max(128, 'must be at most 128 characters')
+  .regex(/[A-Za-z]/, 'must contain a letter')
+  .regex(/[0-9]/, 'must contain a number');
 const name = z.string().trim().min(1).max(191);
 
-// Login does not enforce the 12-character rule, so old passwords still work.
+// Login does not enforce the new-password rule, so older, shorter passwords still work.
 const loginBody = z.object({ email, password: z.string().min(1).max(128) });
 
 const changePasswordBody = z.object({
@@ -107,6 +110,16 @@ const port = z.coerce.number().int().min(1).max(65535);
 const authType = z.enum(['KEY', 'PASSWORD']);
 const secret = z.string().min(1).max(16_384);
 const looksLikePrivateKey = (value) => /-----BEGIN [A-Z ]*PRIVATE KEY-----/.test(value);
+
+// Credentials to try before a server is saved (nothing is stored).
+const testServerBody = z.object({
+  host,
+  port: port.default(22),
+  username: sshUser.default('portalops'),
+  authType: authType.default('KEY'),
+  secret,
+  passphrase: z.string().min(1).max(1024).optional(),
+});
 
 const createServerBody = z
   .object({
@@ -217,6 +230,13 @@ const updateProjectBody = z
   })
   .refine((b) => Object.keys(b).length > 0, 'send at least one field to change');
 
+// Deploy key: generate one, or paste a private key (no passphrase).
+const setDeployKeyBody = z.union([
+  z.strictObject({ generate: z.literal(true) }),
+  z.strictObject({ privateKey: z.string().min(1, 'is required').max(20_000) }),
+]);
+const testDeployKeyBody = z.object({ serverId: z.cuid() });
+
 const targetParams = z.object({ id: z.cuid(), targetId: z.cuid() });
 
 const createTargetBody = z.object({
@@ -269,6 +289,18 @@ const listDeploymentsQuery = paginationQuery.extend({
   to: z.coerce.date().optional(),
 });
 
+// Branch or commit to compare against what a target runs.
+const compareQuery = z.object({
+  baseSha: z.string().trim().regex(/^[0-9a-f]{7,40}$/i, 'must be a commit SHA').optional(),
+  headRef: branch.optional(),
+  targetId: z.cuid().optional(),
+});
+
+const doraQuery = z.object({
+  timeframe: z.enum(['7d', '30d', '90d']).default('30d'),
+  projectId: z.cuid().optional(),
+});
+
 const logsQuery = z.object({
   afterSeq: z.coerce.number().int().min(0).default(0),
   limit: z.coerce.number().int().min(1).max(5000).default(1000),
@@ -284,6 +316,36 @@ const auditQuery = paginationQuery.extend({
   entityId: z.string().max(191).optional(),
   from: z.coerce.date().optional(),
   to: z.coerce.date().optional(),
+});
+
+// ---- Two-factor sign-in ----
+
+const mfaCode = z.string().trim().min(6).max(20);
+const mfaCodeBody = z.object({ code: mfaCode });
+const mfaVerifyBody = z.object({ mfaToken: z.string().min(20).max(200), code: mfaCode });
+
+// ---- API tokens and notification channels ----
+
+const createApiTokenBody = z.object({
+  name: z.string().trim().min(1).max(100),
+  scope: z.enum(['deploy:read', 'deploy:write']).default('deploy:write'),
+  // null: never expires
+  expiresInDays: z.union([z.literal(7), z.literal(30), z.literal(90), z.literal(365), z.null()]).default(90),
+});
+
+const channelKindParams = z.object({
+  kind: z
+    .string()
+    .transform((k) => k.toUpperCase())
+    .pipe(z.enum(['SLACK', 'TEAMS', 'DISCORD'])),
+});
+
+const saveChannelBody = z.object({
+  webhookUrl: z.string().trim().max(1000).optional(),
+  enabled: z.boolean().optional(),
+  onStart: z.boolean().optional(),
+  onSuccess: z.boolean().optional(),
+  onFailure: z.boolean().optional(),
 });
 
 // ---- Governance ----
@@ -333,6 +395,15 @@ const putGuardrailsBody = z.object({
 });
 
 module.exports = {
+  testServerBody,
+  email,
+  mfaCodeBody,
+  mfaVerifyBody,
+  createApiTokenBody,
+  channelKindParams,
+  saveChannelBody,
+  compareQuery,
+  doraQuery,
   auditQuery,
   createFreezeWindowBody,
   updateFreezeWindowBody,
@@ -357,6 +428,8 @@ module.exports = {
   createServerBody,
   updateServerBody,
   createProjectBody,
+  setDeployKeyBody,
+  testDeployKeyBody,
   updateProjectBody,
   targetParams,
   createTargetBody,

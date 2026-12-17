@@ -5,6 +5,7 @@ const organizationModel = require('../models/organization.model');
 const refreshTokenModel = require('../models/refreshToken.model');
 const emailService = require('./email.service');
 const audit = require('./audit.service');
+const planService = require('./plan.service');
 const { hashPassword } = require('./auth.service');
 const authCache = require('../utils/authCache');
 const { randomToken } = require('../utils/tokens');
@@ -33,6 +34,7 @@ async function get(id, actor) {
 
 /** Creates a user with a random temporary password, emails their login details, and returns the result. */
 async function create({ name, email, role }, actor, ip) {
+  await planService.assertCanAdd(actor?.organizationId, 'members');
   const cleanEmail = email.toLowerCase().trim();
   const temporaryPassword = crypto.randomBytes(12).toString('base64url'); // 16 characters
   const user = await userModel.create({
@@ -89,6 +91,9 @@ async function update(id, changes, actor, ip, action = 'user.updated') {
   }
 
   const before = await get(id, actor);
+  if (changes.isActive === true && before.isActive === false) {
+    await planService.assertCanAdd(actor?.organizationId, 'members'); // reactivating counts as adding
+  }
   const diff = Object.fromEntries(
     Object.entries(changes)
       .filter(([field, value]) => before[field] !== value)
@@ -142,6 +147,7 @@ async function invite({ name, email, role = 'DEPLOYER', roleTitle }, actor, ip) 
       throw new Conflict('EMAIL_EXISTS', 'An account with this email address already exists on the platform.');
     }
   } else {
+    await planService.assertCanAdd(actor?.organizationId, 'members');
     user = await userModel.create({
       name: name?.trim() || cleanEmail.split('@')[0],
       email: cleanEmail,

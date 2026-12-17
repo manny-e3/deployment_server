@@ -13,6 +13,13 @@ const platformRoutes = require('./platform.routes');
 const contactRoutes = require('./contact.routes');
 const governanceRoutes = require('./governance.routes');
 const githubRoutes = require('./github.routes');
+const telemetryRoutes = require('./telemetry.routes');
+const apiTokenRoutes = require('./apiTokens.routes');
+const notificationRoutes = require('./notifications.routes');
+const workspaceRoutes = require('./workspace.routes');
+const announcementRoutes = require('./announcements.routes');
+const billingRoutes = require('./billing.routes');
+const supportSessionRoutes = require('./supportSession.routes');
 
 // Everything here is served under /api/v1. Webhooks are mounted separately in index.js.
 const router = Router();
@@ -23,6 +30,11 @@ router.use('/health', healthRoutes);
 // X-CSRF-Token header (login excepted).
 router.use(apiLimiter);
 router.use(csrf);
+
+// Public: plans, limits and the Pro price, for the pricing page.
+router.get('/pricing', async (_req, res) => {
+  res.set('Cache-Control', 'public, max-age=300').json(await require('../services/billing.service').publicPricing());
+});
 router.use('/auth', authRoutes);
 router.use('/users', userRoutes);
 router.use('/servers', serverRoutes);
@@ -34,5 +46,12 @@ router.use('/platform', platformRoutes);
 router.use('/contact', contactRoutes);
 router.use('/governance', governanceRoutes);
 router.use('/github', githubRoutes);
+router.use('/telemetry', telemetryRoutes);
+router.use('/api-tokens', apiTokenRoutes);
+router.use('/notifications', notificationRoutes);
+router.use('/workspace', workspaceRoutes);
+router.use('/announcements', announcementRoutes);
+router.use('/billing', billingRoutes);
+router.use('/support-session', supportSessionRoutes);
 
 module.exports = router;

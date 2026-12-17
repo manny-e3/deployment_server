@@ -1,6 +1,7 @@
 const crypto = require('node:crypto');
 const serverModel = require('../models/server.model');
 const audit = require('./audit.service');
+const planService = require('./plan.service');
 const { decrypt, encrypt, generateSshKeyPair } = require('../utils/crypto');
 const { env } = require('../utils/env');
 const { BusinessRuleError, Conflict, NotFound, ValidationError } = require('../utils/errors');
@@ -29,6 +30,7 @@ async function get(id, actor) {
 }
 
 async function create(body, actor, ip) {
+  await planService.assertCanAdd(actor?.organizationId, 'servers');
   let { secret, passphrase, autoGenerateKey, ...fields } = body;
 
   let publicKey = null;
@@ -70,8 +72,9 @@ async function create(body, actor, ip) {
     ...server,
     ...(setupToken && {
       setupToken,
-      setupScriptUrl: `${baseUrl}/setup/${setupToken}.sh`,
-      setupCommand: `curl -fsSL ${baseUrl}/setup/${setupToken}.sh | bash`,
+      // Under /api/ so it also works behind the frontend's nginx, which only proxies /api/.
+      setupScriptUrl: `${baseUrl}/api/v1/setup/${setupToken}.sh`,
+      setupCommand: `curl -fsSL ${baseUrl}/api/v1/setup/${setupToken}.sh | bash`,
     }),
   };
 }
@@ -237,6 +240,35 @@ async function testConnection(id, actor, ip) {
   }
 }
 
+/**
+ * Tries credentials before a server is saved: connects, runs the same checks as a test, and
+ * returns what it found, including the host key fingerprint to compare with the server's own.
+ * Nothing is stored; the host key is pinned when the server is saved and first tested.
+ */
+async function probeCredentials({ host, port, username, authType, secret, passphrase }, actor, ip) {
+  let conn;
+  try {
+    let fingerprint;
+    ({ conn, fingerprint } = await ssh.connect({ host, port, username, authType, secret, passphrase }));
+    const { stdout } = await ssh.exec(conn, 'sh -s', { stdin: TEST_SCRIPT, timeoutMs: 15_000 });
+    const info = parseLines(stdout);
+    await audit.record({ ...audit.actorOf(actor), action: 'server.probed', entity: 'server', entityId: null, details: { host, port, ok: true }, ip });
+    return {
+      ok: true,
+      whoami: info.whoami || username,
+      gitVersion: info.git && info.git !== 'missing' ? info.git : null,
+      freeDiskMb: info.disk_kb ? Math.round(Number(info.disk_kb) / 1024) : null,
+      fingerprint,
+    };
+  } catch (err) {
+    if (!(err instanceof ssh.SshError)) throw err;
+    await audit.record({ ...audit.actorOf(actor), action: 'server.probed', entity: 'server', entityId: null, details: { host, port, ok: false, reason: err.reason }, ip });
+    throw new BusinessRuleError(`SSH_${err.reason}`, err.message);
+  } finally {
+    conn?.end();
+  }
+}
+
 /** Forgets the pinned host key; the next successful test pins the new one. */
 async function resetFingerprint(id, actor, ip) {
   const before = await get(id, actor);
@@ -252,4 +284,4 @@ async function resetFingerprint(id, actor, ip) {
   return server;
 }
 
-module.exports = { list, get, create, update, remove, testConnection, resetFingerprint };
+module.exports = { list, get, create, update, remove, testConnection, probeCredentials, resetFingerprint };

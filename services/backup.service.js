@@ -4,8 +4,10 @@ const zlib = require('node:zlib');
 const crypto = require('node:crypto');
 const prisma = require('../models/prisma');
 const { logger } = require('../utils/logger');
+const { env } = require('../utils/env');
 
-const BACKUP_DIR = path.join(__dirname, '..', 'backups');
+const BACKUP_DIR = env.BACKUP_DIR ? path.resolve(env.BACKUP_DIR) : path.join(__dirname, '..', 'backups');
+const BACKUP_NAME = /^portal-backup-[0-9-]+\.sql\.gz$/;
 
 function ensureBackupDir() {
   if (!fs.existsSync(BACKUP_DIR)) {
@@ -162,8 +164,7 @@ SET time_zone = "+00:00";
     // Stat the file
     const stat = fs.statSync(filePath);
 
-    // Prune old backups (keep 14)
-    pruneOldBackups(14);
+    pruneOldBackups(env.BACKUP_KEEP);
 
     logger.info({ filename, size: stat.size, sha256 }, 'Database backup completed');
 
@@ -241,7 +242,55 @@ function pruneOldBackups(maxKeep = 14) {
   }
 }
 
+/**
+ * Checks a backup without restoring it: the file matches its SHA-256, decompresses completely,
+ * and ends with the completion marker the backup writes last.
+ */
+async function verifyBackup(filename) {
+  if (!BACKUP_NAME.test(String(filename))) throw new Error('Not a backup file name');
+  const filePath = path.join(BACKUP_DIR, filename);
+  if (!fs.existsSync(filePath)) throw new Error('No such backup');
+  const shaPath = `${filePath}.sha256`;
+  const expected = fs.existsSync(shaPath) ? fs.readFileSync(shaPath, 'utf8').trim().split(/\s+/)[0] : null;
+
+  const hash = crypto.createHash('sha256');
+  let decompressedBytes = 0;
+  let tail = '';
+  let error = null;
+  await new Promise((resolve) => {
+    const input = fs.createReadStream(filePath);
+    const gunzip = zlib.createGunzip();
+    input.on('data', (chunk) => hash.update(chunk));
+    gunzip.on('data', (chunk) => {
+      decompressedBytes += chunk.length;
+      tail = (tail + chunk.toString('utf8')).slice(-200);
+    });
+    const fail = (err) => {
+      error = err.message;
+      resolve();
+    };
+    input.on('error', fail);
+    gunzip.on('error', fail);
+    gunzip.on('end', resolve);
+    input.pipe(gunzip);
+  });
+
+  const sha256 = hash.digest('hex');
+  const checksumMatches = expected ? expected === sha256 : null;
+  const complete = tail.includes('Backup Completed Successfully');
+  return {
+    filename,
+    ok: !error && checksumMatches !== false && complete,
+    checksumMatches,
+    complete,
+    decompressedBytes,
+    error,
+    checkedAt: new Date().toISOString(),
+  };
+}
+
 module.exports = {
+  verifyBackup,
   createDatabaseBackup,
   listAvailableBackups,
   BACKUP_DIR,

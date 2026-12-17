@@ -28,3 +28,7 @@ exports.test = async (req, res) => {
 exports.resetFingerprint = async (req, res) => {
   res.json(await serverService.resetFingerprint(req.params.id, req.user, req.ip));
 };
+
+exports.probe = async (req, res) => {
+  res.json(await serverService.probeCredentials(req.body, req.user, req.ip));
+};

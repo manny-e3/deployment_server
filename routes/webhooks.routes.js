@@ -18,4 +18,11 @@ const perProject = rateLimit({
 router.post('/github/:projectId', perProject, webhooks.github);
 router.post('/gitlab/:projectId', perProject, webhooks.gitlab);
 
+// Paystack billing events, signed with the Paystack secret key.
+const perIp = rateLimit({ name: 'webhook_paystack', limit: 120, windowSec: 60, key: (req) => req.ip });
+router.post('/paystack', perIp, async (req, res) => {
+  await require('../services/billing.service').handleWebhook(req.body, req.get('x-paystack-signature'));
+  res.json({ received: true });
+});
+
 module.exports = router;

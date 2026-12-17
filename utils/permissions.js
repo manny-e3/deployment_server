@@ -19,6 +19,10 @@ const PERMISSIONS = {
   'audit:view': ADMINS,
   'governance:view': ALL,
   'governance:manage': ADMINS,
+  'tokens:manage': ADMINS,
+  'notifications:manage': ADMINS,
+  'billing:manage': ADMINS,
+  'workspace:manage': ADMINS,
 };
 
 /** True when the role may perform the action. Unknown actions are always refused. */
