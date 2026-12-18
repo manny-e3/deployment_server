@@ -94,6 +94,12 @@ router.get('/reports/usage', READONLY, validate({ query: s.reportQuery }), comme
 router.get('/reports/usage/export', SUPPORT, validate({ query: s.reportQuery }), commercial.exportUsageReport);
 router.get('/reports/revenue', READONLY, commercial.revenueReport);
 
+// Website analytics: visits to the public site. IP addresses only for support staff and owners.
+router.get('/website/report', READONLY, validate({ query: s.websiteReportQuery }), commercial.websiteReport);
+router.get('/website/visits', READONLY, validate({ query: s.websiteVisitsQuery }), commercial.websiteVisits);
+router.get('/website/visits/export', SUPPORT, validate({ query: s.websiteReportQuery }), commercial.exportWebsiteVisits);
+router.get('/website/visits/:id', READONLY, validate({ params: s.websiteVisitParams }), commercial.websiteVisit);
+
 // Billing across workspaces: subscriptions, payments, what needs attention
 router.get('/billing/overview', READONLY, commercial.billingOverview);
 router.get('/billing/subscriptions', READONLY, validate({ query: s.listSubscriptionsQuery }), commercial.listSubscriptions);

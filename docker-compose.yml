@@ -73,6 +73,10 @@ services:
     environment:
       DATABASE_URL: mysql://portal:portal@mysql:3306/portal
       REDIS_URL: redis://redis:6379
+      # The frontend's nginx reaches the API over the Docker network (a private address), so trust
+      # X-Forwarded-For from private addresses only: visitors' real IPs, which can't be faked by
+      # calling the published port directly.
+      TRUST_PROXY: ${TRUST_PROXY:-loopback, uniquelocal}
     command: ['sh', '-c', 'npx prisma migrate deploy && npx prisma generate && node index.js']
     ports:
       - '${PORT:-4000}:${PORT:-4000}'
@@ -94,6 +98,7 @@ services:
       - ./scripts:/app/scripts
       - ./backups:/app/backups
       - ./prompts:/app/prompts
+      - ./data:/app/data
       - ./.env:/app/.env
     depends_on:
       mysql:

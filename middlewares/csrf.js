@@ -3,6 +3,20 @@ const { CSRF_COOKIE } = require('../utils/cookies');
 const { Forbidden } = require('../utils/errors');
 const { env } = require('../utils/env');
 
+// Sites whose pages may call the API with cookies (the frontend, wherever it is served from).
+const ALLOWED_ORIGINS = () => [
+  env.APP_URL,
+  'https://portalops.online',
+  'https://www.portalops.online',
+  'http://portalops.online',
+  'http://www.portalops.online',
+  'https://deploy.travaiq.com',
+  'http://localhost:5173',
+  'http://localhost:3000',
+  'http://101-php-01.fmdqgroup.com',
+  'https://101-php-01.fmdqgroup.com',
+].filter(Boolean);
+
 const SAFE_METHODS = new Set(['GET', 'HEAD', 'OPTIONS']);
 // Auth bootstrap & password recovery do not check existing CSRF token
 const EXEMPT_PATHS = new Set([
@@ -104,18 +118,7 @@ function csrf(req, _res, next) {
     } catch {}
   }
 
-  const allowed = [
-    env.APP_URL,
-    'https://portalops.online',
-    'https://www.portalops.online',
-    'http://portalops.online',
-    'http://www.portalops.online',
-    'https://deploy.travaiq.com',
-    'http://localhost:5173',
-    'http://localhost:3000',
-    'http://101-php-01.fmdqgroup.com',
-    'https://101-php-01.fmdqgroup.com',
-  ].filter(Boolean);
+  const allowed = ALLOWED_ORIGINS();
 
   if (origin && (allowed.includes(origin) || allowed.some(a => a && origin.startsWith(a)))) {
     return next();
@@ -124,4 +127,18 @@ function csrf(req, _res, next) {
   next(new Forbidden('Missing or wrong X-CSRF-Token header', 'CSRF_FAILED'));
 }
 
+/** True when the request comes from a page on this site (same host, or a listed frontend origin). */
+function isTrustedOrigin(req) {
+  const origin = req.get('origin');
+  if (!origin) return false;
+  try {
+    if (new URL(origin).host === req.get('host')) return true;
+  } catch {
+    return false;
+  }
+  return ALLOWED_ORIGINS().includes(origin);
+}
+
 module.exports = csrf;
+module.exports.isTrustedOrigin = isTrustedOrigin;
+module.exports.ALLOWED_ORIGINS = ALLOWED_ORIGINS;

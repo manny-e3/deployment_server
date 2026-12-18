@@ -20,11 +20,16 @@ const workspaceRoutes = require('./workspace.routes');
 const announcementRoutes = require('./announcements.routes');
 const billingRoutes = require('./billing.routes');
 const supportSessionRoutes = require('./supportSession.routes');
+const analyticsRoutes = require('./analytics.routes');
 
 // Everything here is served under /api/v1. Webhooks are mounted separately in index.js.
 const router = Router();
 
 router.use('/health', healthRoutes);
+
+// Website visitor analytics: public, sent on every page view, so it has its own per-IP limit
+// and an Origin check instead of the CSRF token (visitors have no session).
+router.use('/analytics', analyticsRoutes);
 
 // Below this line: 300 requests per minute per user, and every write request needs the
 // X-CSRF-Token header (login excepted).

@@ -84,6 +84,8 @@ const envSchema = z.object({
   PROJECT_DEPLOY_CONCURRENCY: positiveInt.default(3),
   MAX_CONCURRENT_ORG_DEPLOYS: positiveInt.default(8),
   LOG_RETENTION_DAYS: positiveInt.default(90),
+  // Website analytics visits, their IP addresses and page views are deleted after this many days.
+  ANALYTICS_RETENTION_DAYS: positiveInt.default(90),
   // Database backups: cron pattern (UTC) for the scheduled backup, or "off"; how many to keep; where.
   BACKUP_SCHEDULE: z.string().trim().default('30 2 * * *'),
   BACKUP_KEEP: positiveInt.default(14),
@@ -92,6 +94,14 @@ const envSchema = z.object({
   // the Pro plan made in the Paystack dashboard (PLN_...). Billing is off until both are set.
   PAYSTACK_SECRET_KEY: z.string().optional(),
   PAYSTACK_PRO_PLAN: z.string().optional(),
+  // Website analytics: the IP → location database (.mmdb: DB-IP City Lite, or MaxMind GeoLite2 /
+  // GeoIP2 City). Default data/geoip/city.mmdb. With auto-update on, the API downloads the free
+  // DB-IP City Lite file there when it is missing or over 35 days old.
+  GEOIP_DB_PATH: z.string().optional(),
+  GEOIP_AUTO_UPDATE: z
+    .enum(['true', 'false'])
+    .default('true')
+    .transform((v) => v === 'true'),
 });
 
 /**

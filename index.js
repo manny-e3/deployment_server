@@ -129,6 +129,9 @@ function start() {
   });
   const sockets = createSocketServer(server);
 
+  // Website analytics: download or refresh the IP → location database in the background.
+  require('./utils/geoip').scheduleUpdates();
+
   // One process for API and worker, for hosts without background workers.
   // Resilient: worker warning should never crash-loop the HTTP API server.
   let worker = null;

@@ -184,6 +184,16 @@ const reportQuery = z
   .object({ from: z.coerce.date().optional(), to: z.coerce.date().optional() })
   .refine((v) => !v.from || !v.to || v.from < v.to, { message: 'from must be before to', path: ['from'] })
   .refine((v) => !v.from || (v.to ?? new Date()) - v.from <= 366 * 24 * 3600 * 1000, { message: 'at most a year', path: ['from'] });
+// Website analytics: period (as reports) plus optional filters.
+const websiteFilters = {
+  channel: z.enum(['SEARCH', 'SOCIAL', 'CAMPAIGN', 'REFERRAL', 'DIRECT']).optional(),
+  source: z.string().trim().min(1).max(100).optional(),
+  country: z.string().trim().regex(/^[A-Za-z]{2}$/).transform((v) => v.toUpperCase()).optional(),
+  landingPath: z.string().trim().startsWith('/').max(500).optional(),
+};
+const websiteReportQuery = reportQuery.and(z.object(websiteFilters));
+const websiteVisitsQuery = reportQuery.and(pageQuery.extend(websiteFilters));
+const websiteVisitParams = z.object({ id: z.string().regex(/^[A-Za-z0-9_-]{16,40}$/) });
 const startSupportSessionBody = z.object({ reason, minutes: z.number().int().min(15).max(120).default(60) });
 const listSupportSessionsQuery = pageQuery.extend({
   organizationId: z.cuid().optional(),
@@ -239,6 +249,9 @@ module.exports = {
   setPlanCatalogBody,
   setSettingBody,
   reportQuery,
+  websiteReportQuery,
+  websiteVisitsQuery,
+  websiteVisitParams,
   startSupportSessionBody,
   listSupportSessionsQuery,
   listSubscriptionsQuery,

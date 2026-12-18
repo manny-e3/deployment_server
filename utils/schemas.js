@@ -44,6 +44,8 @@ const registerBody = z.object({
   password: newPassword,
   organizationName: z.string().trim().max(191).optional(),
   role: role.optional(),
+  // The website visit the sign-up came from (website analytics); ignored when unknown.
+  visitId: z.string().regex(/^[A-Za-z0-9_-]{16,40}$/).optional().catch(undefined),
 });
 
 const confirmEmailBody = z.object({

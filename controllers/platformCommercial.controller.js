@@ -2,6 +2,7 @@
 const platform = require('../services/platform.service');
 const billing = require('../services/billing.service');
 const reports = require('../services/platformReports.service');
+const website = require('../services/websiteAnalytics.service');
 const supportAccess = require('../services/supportAccess.service');
 const platformBilling = require('../services/platformBilling.service');
 const payments = require('../services/paymentSettings.service');
@@ -43,6 +44,22 @@ module.exports = {
       .send(csv);
   },
   revenueReport: async (_req, res) => res.json(await reports.revenue()),
+
+  websiteReport: async (req, res) => res.json(await website.report(req.query)),
+  websiteVisits: async (req, res) => {
+    const { items, ...rest } = await website.visits(req.query, req.user);
+    res.json({ visits: items, ...rest });
+  },
+  websiteVisit: async (req, res) => res.json({ visit: await website.visit(req.params.id, req.user) }),
+  exportWebsiteVisits: async (req, res) => {
+    const { csv, rows } = await website.visitsCsv(req.query, req.user, req.ip);
+    const stamp = new Date().toISOString().slice(0, 10);
+    res
+      .set('Content-Type', 'text/csv; charset=utf-8')
+      .set('Content-Disposition', `attachment; filename="website-visits-${stamp}.csv"`)
+      .set('X-Export-Rows', String(rows))
+      .send(csv);
+  },
 
   startSupportSession: async (req, res) =>
     res.status(201).json(await supportAccess.start(req.params.id, req.body, req.user, req.ip)),

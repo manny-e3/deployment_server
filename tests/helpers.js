@@ -19,6 +19,7 @@ async function resetDb() {
   await prisma.broadcast.deleteMany();
   await prisma.featureFlag.deleteMany(); // and overrides
   await prisma.platformSetting.deleteMany();
+  await prisma.analyticsSession.deleteMany(); // and their page views
   await prisma.billingEvent.deleteMany(); // subscriptions, payments and support sessions go with their workspace
   require('../services/featureFlag.service').clearCache();
   require('../services/platformSettings.service').clearCache();

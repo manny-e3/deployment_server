@@ -374,6 +374,31 @@ subscription token is stored but never returned by the API.
   `GET /platform/billing/payments?status&organizationId&search`. Paystack customer and
   subscription codes and the email token are never returned.
 
+## Website analytics
+
+Visits to the public website (not the app or console), in the platform console under
+**Revenue → Website analytics** (READONLY and up; IP addresses and the CSV export for SUPPORT and up,
+exports audited).
+
+- **Collecting:** `web/src/components/PageTracker.jsx` sends one `POST /api/v1/analytics/collect`
+  per page view of a public page. No cookie: a random visit id in `sessionStorage` (`po_visit`),
+  replaced after 30 minutes idle. The path only (never the query string); the referrer and
+  `utm_source / utm_medium / utm_campaign` on the first page of a visit. Skipped for platform staff and
+  browsers sending Do Not Track or Global Privacy Control. The endpoint has its own limit (120 per
+  minute per IP), needs no CSRF token, and stores only requests from our own pages (Origin check),
+  never bots. The public page list is in `services/analytics.service.js` (and the web copy).
+- **Where visitors came from** (`utils/analytics.js`): Campaign (any `utm_source`), Search (Google,
+  Bing…), Social (Instagram, LinkedIn, Facebook, X, WhatsApp…), Referral (any other site), Direct.
+  Tagged links can be made in the console (Campaign links).
+- **Location:** looked up on our server from the IP in a local `.mmdb` database
+  (`utils/mmdb.js`, `utils/geoip.js`): DB-IP City Lite, downloaded to `data/geoip/city.mmdb` at start
+  and refreshed monthly (CC BY 4.0, credited in the console). A MaxMind GeoLite2-City file can be put
+  there instead (`GEOIP_DB_PATH`). Real visitor IPs need `TRUST_PROXY` to trust the nginx in front
+  (`loopback, uniquelocal` in docker-compose).
+- **Sign-ups:** the register form sends the visit id; the visit gets `signedUpAt` (who signed up is
+  not stored), so sign-ups are counted per source.
+- **Retention:** the nightly log-retention job deletes visits older than `ANALYTICS_RETENTION_DAYS` (90).
+
 ## API conventions
 
 - Errors always look like `{ "error": { "code": "…", "message": "…", "details": { … } } }`.

@@ -39,6 +39,7 @@ exports.register = async (req, res) => {
     ip: req.ip,
   });
   await registerLimiter.reset(req);
+  if (req.body.visitId) await require('../services/analytics.service').markSignup(req.body.visitId);
   const csrfToken = setSessionCookies(res, tokens);
   res.status(201).json({
     ...user,

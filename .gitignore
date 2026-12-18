@@ -9,3 +9,4 @@ backups/
 !prisma/migrations/**/*.sql
 *.sql.gz
 *.sock
+data/geoip/*.mmdb

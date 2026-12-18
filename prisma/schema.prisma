@@ -680,3 +680,58 @@ model SupportSession {
   @@index([organizationId, startedAt])
   @@index([staffId, startedAt])
 }
+
+// ---- Website analytics (public site visitors)
+
+enum AnalyticsChannel {
+  SEARCH // google, bing, duckduckgo…
+  SOCIAL // instagram, linkedin, facebook, x…
+  CAMPAIGN // link tagged with utm_source
+  REFERRAL // any other site
+  DIRECT // no referrer
+}
+
+// One visit: a browser tab's run of page views, until 30 minutes without activity.
+// The id is random, made in the browser; no cookie. Rows are deleted after 90 days.
+model AnalyticsSession {
+  id           String              @id @db.VarChar(40)
+  startedAt    DateTime            @default(now())
+  lastSeenAt   DateTime            @default(now())
+  landingPath  String              @db.VarChar(500)
+  referrerHost String?             @db.VarChar(255)
+  referrerPath String?             @db.VarChar(500)
+  channel      AnalyticsChannel
+  source       String?             @db.VarChar(100)
+  medium       String?             @db.VarChar(100)
+  campaign     String?             @db.VarChar(191)
+  ip           String?             @db.VarChar(45)
+  country      String?             @db.VarChar(2)
+  region       String?             @db.VarChar(100)
+  city         String?             @db.VarChar(100)
+  deviceType   String?             @db.VarChar(16)
+  browser      String?             @db.VarChar(40)
+  os           String?             @db.VarChar(40)
+  language     String?             @db.VarChar(16)
+  screen       String?             @db.VarChar(16)
+  pageViews    Int                 @default(0)
+  // Set when this visit ended in a sign-up (who signed up is not stored).
+  signedUpAt   DateTime?
+  pages        AnalyticsPageView[]
+
+  @@index([startedAt])
+  @@index([channel, startedAt])
+  @@index([country, startedAt])
+}
+
+model AnalyticsPageView {
+  id        String           @id @default(cuid())
+  sessionId String           @db.VarChar(40)
+  path      String           @db.VarChar(500)
+  title     String?          @db.VarChar(300)
+  createdAt DateTime         @default(now())
+  session   AnalyticsSession @relation(fields: [sessionId], references: [id], onDelete: Cascade)
+
+  @@index([createdAt])
+  @@index([path, createdAt])
+  @@index([sessionId, createdAt])
+}

@@ -11,3 +11,6 @@ coverage
 docker-compose.yml
 Dockerfile
 .dockerignore
+
+# Downloaded IP location database (data/geoip)
+data

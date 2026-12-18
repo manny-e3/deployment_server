@@ -1,5 +1,7 @@
 // Nightly clean-up: deploy log lines older than LOG_RETENTION_DAYS are deleted, or sooner for
 // workspaces whose admins chose a shorter retention.
+// Website analytics visits (with their IP addresses and page views) older than
+// ANALYTICS_RETENTION_DAYS are deleted too.
 // Deployment records and the audit log are kept forever.
 const { Prisma } = require('@prisma/client');
 const prisma = require('../models/prisma');
@@ -50,4 +52,18 @@ async function purgeWorkspaceLogs(serverDays, now = new Date()) {
   return total;
 }
 
-module.exports = { purgeOldLogs, purgeWorkspaceLogs };
+/** Deletes website visits (and, by cascade, their page views) started before the cutoff. */
+async function purgeOldVisits(days, now = new Date()) {
+  const cutoff = new Date(now.getTime() - days * 86_400_000);
+  let total = 0;
+  for (;;) {
+    const deleted = await prisma.$executeRaw`
+      DELETE FROM \`AnalyticsSession\` WHERE startedAt < ${cutoff} LIMIT ${BATCH}`;
+    total += deleted;
+    if (deleted < BATCH) break;
+  }
+  if (total) logger.info({ deleted: total, olderThan: cutoff.toISOString() }, 'old website visits deleted');
+  return total;
+}
+
+module.exports = { purgeOldLogs, purgeWorkspaceLogs, purgeOldVisits };
